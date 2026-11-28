@@ -56,7 +56,7 @@ fun OilChoiceChip(
             .background(background)
             .border(1.dp, border, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OilText(

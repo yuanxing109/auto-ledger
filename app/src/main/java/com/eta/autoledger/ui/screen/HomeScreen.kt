@@ -21,11 +21,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -59,8 +61,26 @@ import com.eta.autoledger.ui.window.LocalSnackbar
 import com.eta.autoledger.util.AppDateFormats
 import com.eta.autoledger.viewmodel.HomeViewModel
 import java.util.Calendar
+import kotlinx.coroutines.CancellationException
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+
+@Immutable
+private data class HomeOverviewUi(
+    val todayExpense: Double,
+    val todayIncome: Double,
+    val monthExpense: Double,
+    val monthIncome: Double,
+    val totalCount: Int,
+    val dailyAverageExpense: Double,
+    val dateLabel: String,
+    val budget: Double,
+    val budgetSpent: Double,
+    val budgetStartDay: Int,
+    val showBudget: Boolean,
+    val autoRecordEnabled: Boolean,
+)
 
 /**
  * 概览卡右上角的日期。提到文件级：原先写在 item 的 lambda 里，
@@ -72,7 +92,6 @@ fun HomeScreen(modifier: Modifier = Modifier, onSearch: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     val prefs = remember { AppPrefs.get(context) }
-    var amountVisible by rememberSaveable { mutableStateOf(true) }
     var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
     // 弹窗需要「常驻组合、只切 show」才能播完退场动画，所以关掉后还要留一份数据给退场帧渲染。
     // 直接读 editingEntry 会在关闭瞬间变成 null，弹窗内容当场清空。
@@ -82,9 +101,21 @@ fun HomeScreen(modifier: Modifier = Modifier, onSearch: () -> Unit = {}) {
     val billsState by vm.billsState.collectAsStateWithLifecycle()
     val summary by vm.summaryState.collectAsStateWithLifecycle()
     val dataVersion by vm.dataVersion.collectAsStateWithLifecycle()
-    val listState = rememberLazyListState()
-
     val now = remember { Calendar.getInstance() }
+    val dateLabel = remember(now.timeInMillis) {
+        AppDateFormats.format(now.timeInMillis, AppDateFormats.monthDayChinese)
+    }
+    val todayExpense = summary.todayExpense
+    var todayIncome by remember { mutableStateOf(0.0) }
+    LaunchedEffect(dataVersion) {
+        todayIncome = try {
+            LedgerRepository.todayIncome(context)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            0.0
+        }
+    }
     val monthExpense = summary.monthExpense
     val monthIncome = summary.monthIncome
     val dayOfMonth = now.get(Calendar.DAY_OF_MONTH).coerceAtLeast(1)
@@ -102,116 +133,60 @@ fun HomeScreen(modifier: Modifier = Modifier, onSearch: () -> Unit = {}) {
     // 或编辑（editTick 变）才重算。
     LaunchedEffect(budgetStartDay, dataVersion, showBudget, budgetAmount) {
         budgetSpent = if (showBudget && budgetAmount > 0.0) {
-            runCatching {
+            try {
                 LedgerRepository.budgetCycleExpense(context, budgetStartDay)
-            }.getOrNull()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                null
+            }
         } else {
             monthExpense
         }
     }
-    // 分组已迁到 ViewModel 增量维护：loadMore 追加时只合并新页，不再全量重算。
-    // 原实现 remember(entries) 的 key 是整个 List，每次翻页都触发 O(n) 重分组 → 累计 O(n²)。
-    val groups = billsState.groups
-    val colors = OilTheme.colors
-
-    // 触底判断：拿 LazyColumn 的 item 下标与 item 总数比，两者同量纲。
-    //
-    // 原实现是 `last >= billsState.bills.size - 5`，但 layoutInfo 的 index 是
-    // 「LazyColumn 里的第几个 item」，而 bills.size 只是账目条数 —— 中间还夹着
-    // overview / budget / recent_header / 每个 DayHeader。列表一长，item 下标就比
-    // 账目条数大得多，于是条件几乎永远成立：每帧都 loadMore，被 debounce(300) 拦成
-    // 每 300ms 一次翻页，滚动时一路把后面的页全拉下来。
-    // 改成与 totalItemsCount 比（同一个下标空间），并要求最后一个可见项确实是账目行，
-    // 避免停在分组标题上时误触发。
-    LaunchedEffect(listState, billsState.hasMore) {
-        snapshotFlow {
-            val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()
-            // 只上报「最后一个可见项的下标 + 总数 + 它是不是账目行」，三者一起做去重，
-            // 相同快照不会重复触发。
-            Triple(last?.index ?: -1, info.totalItemsCount, last?.contentType == "entry")
-        }
-            .distinctUntilChanged()
-            .collect { (lastIndex, total, lastIsEntry) ->
-                if (billsState.hasMore && lastIsEntry && lastIndex >= total - 3) vm.loadMore()
-            }
-    }
-
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxSize().oilPageSurface(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 82.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    val overview = remember(
+        todayExpense,
+        todayIncome,
+        monthExpense,
+        monthIncome,
+        billsState.totalCount,
+        dailyAverageExpense,
+        dateLabel,
+        budgetAmount,
+        budgetSpent,
+        budgetStartDay,
+        showBudget,
+        autoRecordEnabled,
     ) {
-        item(key = "greeting") {
-            HomeGreeting(nowMillis = now.timeInMillis)
-        }
-        item(key = "overview") {
-            CoreAssetCard(
-                monthExpense = monthExpense,
-                monthIncome = monthIncome,
-                totalCount = billsState.totalCount,
-                dailyAverageExpense = dailyAverageExpense,
-                dateLabel = AppDateFormats.format(now.timeInMillis, AppDateFormats.monthDayChinese),
-                budget = budgetAmount,
-                budgetSpent = budgetSpent ?: monthExpense,
-                budgetStartDay = budgetStartDay,
-                showBudget = showBudget,
-                autoRecordEnabled = autoRecordEnabled,
-                visible = amountVisible,
-                onToggle = { amountVisible = !amountVisible },
-            )
-        }
-        item(key = "recent_header") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp, end = 4.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OilText(
-                    text = "最近账目",
-                    style = OilTheme.typography.sectionTitle,
-                    color = colors.ink,
-                )
-                Spacer(Modifier.width(8.dp))
-                OilText(
-                    text = "共 ${billsState.totalCount} 笔",
-                    style = OilTheme.typography.caption,
-                    color = colors.inkMuted,
-                )
-                Spacer(Modifier.weight(1f))
-                OilIconButton(
-                    icon = OilIcons.Search,
-                    contentDescription = "搜索",
-                    onClick = onSearch,
-                )
-            }
-        }
-
-        if (groups.isEmpty()) {
-            item(key = "empty") { EmptyCard() }
-        } else {
-            groups.forEach { group ->
-                item(key = "h_${group.dateLabel}", contentType = "header") { DayHeader(group) }
-                items(
-                    items = group.entries,
-                    key = { it.ledger.id },
-                    contentType = { "entry" },
-                ) { entry ->
-                    OilCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateItem(),
-                        contentPadding = PaddingValues(0.dp),
-                        onClick = { editingEntry = entry.ledger },
-                    ) {
-                        EntryRow(entry)
-                    }
-                }
-            }
-        }
+        HomeOverviewUi(
+            todayExpense = todayExpense,
+            todayIncome = todayIncome,
+            monthExpense = monthExpense,
+            monthIncome = monthIncome,
+            totalCount = billsState.totalCount,
+            dailyAverageExpense = dailyAverageExpense,
+            dateLabel = dateLabel,
+            budget = budgetAmount,
+            budgetSpent = budgetSpent ?: monthExpense,
+            budgetStartDay = budgetStartDay,
+            showBudget = showBudget,
+            autoRecordEnabled = autoRecordEnabled,
+        )
     }
+    val onEntryClick = remember {
+        { entry: LedgerEntry -> editingEntry = entry }
+    }
+    val loadMore = remember(vm) { { vm.loadMore() } }
+
+    HomeLedgerList(
+        modifier = modifier,
+        overview = overview,
+        groups = billsState.groups,
+        hasMore = billsState.hasMore,
+        onLoadMore = loadMore,
+        onSearch = onSearch,
+        onEntryClick = onEntryClick,
+    )
 
     lastEditingEntry?.let { entry ->
         EntryEditDialog(
@@ -258,6 +233,111 @@ fun HomeScreen(modifier: Modifier = Modifier, onSearch: () -> Unit = {}) {
 }
 
 @Composable
+private fun HomeLedgerList(
+    modifier: Modifier,
+    overview: HomeOverviewUi,
+    groups: ImmutableList<DayGroupUi>,
+    hasMore: Boolean,
+    onLoadMore: () -> Unit,
+    onSearch: () -> Unit,
+    onEntryClick: (LedgerEntry) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val currentLoadMore by rememberUpdatedState(onLoadMore)
+    val currentSearch by rememberUpdatedState(onSearch)
+    val searchAction = remember { { currentSearch() } }
+    val loadMoreAction = remember { { currentLoadMore() } }
+    val colors = OilTheme.colors
+
+    LaunchedEffect(listState, hasMore) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            Triple(last?.index ?: -1, info.totalItemsCount, last?.contentType == "entry")
+        }
+            .distinctUntilChanged()
+            .collect { (lastIndex, total, lastIsEntry) ->
+                if (hasMore && lastIsEntry && lastIndex >= total - 3) {
+                    loadMoreAction()
+                }
+            }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxSize().oilPageSurface(),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 64.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item(key = "overview", contentType = "overview") {
+            CoreAssetCard(
+                todayExpense = overview.todayExpense,
+                todayIncome = overview.todayIncome,
+                monthExpense = overview.monthExpense,
+                monthIncome = overview.monthIncome,
+                totalCount = overview.totalCount,
+                dailyAverageExpense = overview.dailyAverageExpense,
+                dateLabel = overview.dateLabel,
+                budget = overview.budget,
+                budgetSpent = overview.budgetSpent,
+                budgetStartDay = overview.budgetStartDay,
+                showBudget = overview.showBudget,
+                autoRecordEnabled = overview.autoRecordEnabled,
+            )
+        }
+        item(key = "recent_header", contentType = "header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 2.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OilText(
+                    text = "最近账目",
+                    style = OilTheme.typography.sectionTitle,
+                    color = colors.ink,
+                )
+                Spacer(Modifier.width(6.dp))
+                OilText(
+                    text = "共 ${overview.totalCount} 笔",
+                    style = OilTheme.typography.caption,
+                    color = colors.inkMuted,
+                )
+                Spacer(Modifier.weight(1f))
+                OilIconButton(
+                    icon = OilIcons.Search,
+                    contentDescription = "搜索",
+                    onClick = searchAction,
+                )
+            }
+        }
+
+        if (groups.isEmpty()) {
+            item(key = "empty", contentType = "empty") { EmptyCard() }
+        } else {
+            groups.forEach { group ->
+                item(key = "h_${group.dayKey}", contentType = "header") { DayHeader(group) }
+                items(
+                    items = group.entries,
+                    key = { it.ledger.id },
+                    contentType = { "entry" },
+                ) { entry ->
+                    OilCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(),
+                        contentPadding = PaddingValues(0.dp),
+                        onClick = { onEntryClick(entry.ledger) },
+                    ) {
+                        EntryRow(entry)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EmptyCard() {
     val colors = OilTheme.colors
     OilCard(modifier = Modifier.fillMaxWidth()) {
@@ -277,6 +357,8 @@ private fun EmptyCard() {
 
 @Composable
 private fun CoreAssetCard(
+    todayExpense: Double,
+    todayIncome: Double,
     monthExpense: Double,
     monthIncome: Double,
     totalCount: Int,
@@ -287,9 +369,8 @@ private fun CoreAssetCard(
     budgetStartDay: Int,
     showBudget: Boolean,
     autoRecordEnabled: Boolean,
-    visible: Boolean,
-    onToggle: () -> Unit,
 ) {
+    var visible by rememberSaveable { mutableStateOf(true) }
     val colors = OilTheme.colors
     val typography = OilTheme.typography
     val dimen = OilTheme.dimens
@@ -308,7 +389,7 @@ private fun CoreAssetCard(
         Column(
             modifier = Modifier.padding(
                 horizontal = dimen.cardPadding,
-                vertical = dimen.gapLarge,
+                vertical = 10.dp,
             ),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -318,7 +399,7 @@ private fun CoreAssetCard(
                         style = typography.caption,
                         color = colors.onHero,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(2.dp))
                     OilText(
                         text = "本月支出",
                         style = typography.body,
@@ -329,7 +410,7 @@ private fun CoreAssetCard(
                     modifier = Modifier
                         .clip(OilTheme.shapes.capsule)
                         .background(colors.heroMuted)
-                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -338,7 +419,7 @@ private fun CoreAssetCard(
                             .clip(CircleShape)
                             .background(if (autoRecordEnabled) colors.income else colors.warning),
                     )
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(5.dp))
                     OilText(
                         text = if (autoRecordEnabled) "自动记账开启" else "自动记账关闭",
                         style = typography.label,
@@ -347,7 +428,22 @@ private fun CoreAssetCard(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TodayMetric(
+                    label = "今日支出",
+                    value = if (visible) "¥ %,.2f".format(todayExpense) else "¥ ****",
+                    color = colors.expense,
+                    modifier = Modifier.weight(1f),
+                )
+                TodayMetric(
+                    label = "今日收入",
+                    value = if (visible) "¥ %,.2f".format(todayIncome) else "¥ ****",
+                    color = colors.income,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OilText(
                     text = if (visible) "¥ %,.2f".format(monthExpense) else "¥ ****",
@@ -357,15 +453,15 @@ private fun CoreAssetCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(8.dp))
                 OilIconButton(
                     icon = if (visible) OilIcons.Hide else OilIcons.Show,
                     contentDescription = if (visible) "隐藏金额" else "显示金额",
-                    onClick = onToggle,
+                    onClick = { visible = !visible },
                 )
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(dimen.gapLarge)) {
                 HeroMetric(
                     label = "本月收入",
@@ -388,14 +484,14 @@ private fun CoreAssetCard(
             }
 
             if (showBudget) {
-                Spacer(Modifier.height(dimen.gapLarge))
+                Spacer(Modifier.height(6.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(1.dp)
                         .background(colors.heroMuted),
                 )
-                Spacer(Modifier.height(dimen.gap))
+                Spacer(Modifier.height(4.dp))
                 OilText(
                     text = when {
                         budget <= 0.0 -> "$budgetLabel 未设置 · 可前往预算管理配置"
@@ -405,22 +501,50 @@ private fun CoreAssetCard(
                     style = typography.caption,
                     color = colors.onHero,
                 )
-                Spacer(Modifier.height(9.dp))
+                Spacer(Modifier.height(4.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
+                        .height(5.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(colors.heroMuted),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(progress)
-                            .height(8.dp)
+                            .height(5.dp)
                             .background(colors.onHero),
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TodayMetric(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(OilTheme.shapes.control)
+            .background(OilTheme.colors.heroMuted)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Spacer(Modifier.width(6.dp))
+        Column {
+            OilText(label, style = OilTheme.typography.label, color = OilTheme.colors.onHeroMuted)
+            OilText(value, style = OilTheme.typography.metric, color = OilTheme.colors.onHero, maxLines = 1)
         }
     }
 }
@@ -440,13 +564,13 @@ private fun HeroMetric(
                 .size(width = 16.dp, height = 3.dp)
                 .background(markerColor),
         )
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(2.dp))
         OilText(
             text = label,
             style = typography.label,
             color = colors.onHero,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         OilText(
             text = value,
             style = typography.metric,
@@ -456,46 +580,6 @@ private fun HeroMetric(
         )
     }
 }
-
-@Composable
-private fun HomeGreeting(nowMillis: Long) {
-    val hour = remember(nowMillis) {
-        Calendar.getInstance().apply { timeInMillis = nowMillis }.get(Calendar.HOUR_OF_DAY)
-    }
-    val greeting = when (hour) {
-        in 5..11 -> "早上好\n今天也把每一笔记清楚"
-        in 12..17 -> "下午好\n每一笔消费都值得留痕"
-        else -> "晚上好\n来复盘今天的收支"
-    }
-    val tip = rememberSaveable { HOME_TIPS.random() }
-    val colors = OilTheme.colors
-    val typography = OilTheme.typography
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
-    ) {
-        OilText(
-            text = greeting,
-            style = typography.pageTitle,
-            color = colors.ink,
-        )
-        Spacer(Modifier.height(7.dp))
-        OilText(
-            text = tip,
-            style = typography.body,
-            color = colors.inkMuted,
-        )
-    }
-}
-
-private val HOME_TIPS = listOf(
-    "把每一笔记清楚，月底会轻松很多。",
-    "预算不是限制，是给真正想做的事留空间。",
-    "小账也值得认真记录，长期趋势更有价值。",
-    "今天多看一眼，未来的自己少猜一次。",
-    "花得明白，才能存得踏实。",
-)
 
 @Composable
 private fun DayHeader(group: DayGroupUi) {
@@ -554,20 +638,16 @@ private fun EntryRow(entry: EntryUi) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 15.dp),
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
             OilIconBadge(
-                size = 44.dp,
-                borderColor = colors.line,
+                size = 36.dp,
+                borderColor = colors.surfaceMuted,
                 backgroundColor = colors.surfaceMuted,
             ) {
-                OilText(
-                    text = entry.emoji,
-                    style = typography.sectionTitle,
-                    color = colors.ink,
-                )
+                OilText(text = entry.emoji, style = typography.bodyStrong, color = colors.ink)
             }
             Box(
                 modifier = Modifier
@@ -577,7 +657,7 @@ private fun EntryRow(entry: EntryUi) {
                     .background(entry.categoryColor),
             )
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OilText(
@@ -592,48 +672,22 @@ private fun EntryRow(entry: EntryUi) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = 120.dp)
-                        .clip(OilTheme.shapes.capsule)
-                        .background(colors.surfaceMuted)
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(entry.sourceColor),
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        OilText(
-                            text = entry.source,
-                            style = typography.label,
-                            color = colors.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(2.dp))
             OilText(
                 text = entry.noteLine,
                 style = typography.caption,
                 color = colors.inkMuted,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
         OilText(
             text = entry.amountText,
             style = typography.listAmount.copy(textAlign = TextAlign.End),
             color = amountColor,
-            modifier = Modifier.widthIn(min = 92.dp, max = 144.dp),
+            modifier = Modifier.widthIn(min = 82.dp, max = 128.dp),
             maxLines = 1,
         )
     }

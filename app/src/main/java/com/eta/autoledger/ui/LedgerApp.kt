@@ -24,6 +24,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import com.eta.autoledger.ui.rememberMotionDuration
 import com.eta.autoledger.ui.components.OilDialog
+import com.eta.autoledger.ui.components.OilButton
+import com.eta.autoledger.ui.components.OilButtonVariant
 import com.eta.autoledger.ui.components.OilIconBadge
 import com.eta.autoledger.ui.components.OilScaffold
 import com.eta.autoledger.ui.components.OilBottomBar
@@ -31,7 +33,6 @@ import com.eta.autoledger.ui.components.OilCard
 import com.eta.autoledger.ui.components.OilNavItem
 import com.eta.autoledger.ui.components.OilText
 import com.eta.autoledger.ui.components.OilTopBar
-import com.eta.autoledger.ui.components.OilTabBar
 import com.eta.autoledger.ui.theme.LedgerDimens
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -84,6 +85,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.eta.autoledger.data.CategoryStore
@@ -224,23 +226,16 @@ fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
                             containerColor = Color.Transparent,
                             topBar = {
                                 if (selected == 2) {
-                                    Column {
-                                        OilTopBar(
-                                            title = "收支报表",
-                                            actions = {
-                                                com.eta.autoledger.ui.components.OilIconButton(
-                                                    icon = ReportShareIcon,
-                                                    contentDescription = "分享报表",
-                                                    onClick = { reportShareRequests.tryEmit(Unit) },
-                                                )
-                                            },
-                                        )
-                                        OilTabBar(
-                                            labels = listOf("周报", "月报", "年报"),
-                                            selectedIndex = reportTab,
-                                            onSelected = { reportTab = it },
-                                        )
-                                    }
+                                    OilTopBar(
+                                        title = "收支报表",
+                                        actions = {
+                                            com.eta.autoledger.ui.components.OilIconButton(
+                                                icon = ReportShareIcon,
+                                                contentDescription = "分享报表",
+                                                onClick = { reportShareRequests.tryEmit(Unit) },
+                                            )
+                                        },
+                                    )
                                 } else {
                                     OilTopBar(
                                         title = tabs[selected].label,
@@ -302,6 +297,7 @@ fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
                                     else -> ReportScreen(
                                         modifier = Modifier.padding(padding),
                                         tab = reportTab,
+                                        onTab = { reportTab = it },
                                         shareRequests = reportShareRequests,
                                     )
                                 }
@@ -384,23 +380,31 @@ private fun AiActionSheet(
     onCamera: () -> Unit,
     onGallery: () -> Unit,
 ) {
-    val dimens = LocalDimens.current
     OilDialog(
         show = show,
-        widthFraction = 0.88f,
-        outsideMargin = DpSize(dimens.cardPadding, dimens.cardPadding),
-        insideMargin = DpSize(dimens.cardPadding, dimens.cardPadding),
+        align = Alignment.BottomCenter,
+        widthFraction = 1f,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        outsideMargin = DpSize(0.dp, 0.dp),
+        insideMargin = DpSize(14.dp, 12.dp),
         title = "识图记账",
-        summary = "拍照或上传账单图片，交给已配置的 AI 解析。",
+        summary = "拍照或从相册选择账单图片。",
         onDismissRequest = onDismiss,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(dimens.gap),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             AiSheetOption(OilIcons.Scan, "拍照识图", Modifier.weight(1f), onCamera)
-            AiSheetOption(OilIcons.Photos, "上传图片识图", Modifier.weight(1f), onGallery)
+            AiSheetOption(OilIcons.Photos, "从相册选择", Modifier.weight(1f), onGallery)
         }
+        Spacer(Modifier.height(8.dp))
+        OilButton(
+            text = "取消",
+            variant = OilButtonVariant.Secondary,
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -411,29 +415,35 @@ private fun AiSheetOption(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    OilCard(
-        modifier = modifier,
-        onClick = onClick,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+    Row(
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(OilTheme.shapes.control)
+            .background(OilTheme.colors.surfaceMuted)
+            .border(1.dp, OilTheme.colors.line, OilTheme.shapes.control)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         OilIconBadge(
-            size = 48.dp,
-            borderColor = OilTheme.colors.accent,
+            size = 32.dp,
+            borderColor = OilTheme.colors.line,
             backgroundColor = OilTheme.colors.surfaceMuted,
         ) {
             OilIcon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = OilTheme.colors.accent,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(17.dp),
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.width(8.dp))
         OilText(
             text = label,
             style = OilTheme.typography.bodyStrong,
             color = OilTheme.colors.ink,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

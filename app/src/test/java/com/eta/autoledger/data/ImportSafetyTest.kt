@@ -204,6 +204,80 @@ class ImportSafetyTest {
     @Test
     fun 预览文案包含三个计数() {
         val plan = ImportDedup.Plan(fresh = emptyList(), suspects = emptyList(), skipped = 3)
-        assertEquals("共解析 3 条，跳过老数据 3 条，发现 0 条疑似与其他来源重复", plan.summary)
+        assertEquals("共解析 3 条，已存在或文件内重复 3 条，发现 0 条疑似与其他来源重复", plan.summary)
     }
+
+    @Test
+    fun 同分钟同金额但备注不同的真实交易保留为两条() {
+        val first = entry(
+            timeMillis = 1_700_000_001_000L,
+            note = "喜茶(南平延平四鹤步行街店) - 南平市延平区喜上加喜饮品店",
+        )
+        val second = entry(
+            timeMillis = 1_700_000_059_000L,
+            note = "喜茶(延平店) - 南平市延平区喜上加喜饮品店",
+        )
+
+        assertTrue(ImportDedup.fileIdentity(first) != ImportDedup.fileIdentity(second))
+    }
+
+    @Test
+    fun 秒级时间金额备注分类完全相同的重复行合并() {
+        val first = entry(timeMillis = 1_700_000_001_000L, note = "肉多多牛肉丸")
+        val duplicate = first.copy()
+
+        assertEquals(ImportDedup.fileIdentity(first), ImportDedup.fileIdentity(duplicate))
+    }
+
+    @Test
+    fun `确认保留的同指纹不同备注不会在落库阶段丢失且完全重复仍过滤`() {
+        val first = entry(timeMillis = 1_700_000_001_000L, note = "京东商城")
+        val exactDuplicate = first.copy()
+        val independent = entry(timeMillis = 1_700_000_001_000L, note = "美团外卖")
+
+        val selected = ImportDedup.selectNewForPersistence(
+            incoming = listOf(first, exactDuplicate, independent),
+            existing = emptyList(),
+        )
+        assertEquals(listOf("京东商城", "美团外卖"), selected.map { it.note })
+
+        val repeatedImport = ImportDedup.selectNewForPersistence(
+            incoming = listOf(first, independent),
+            existing = listOf(first),
+        )
+        assertEquals(listOf("美团外卖"), repeatedImport.map { it.note })
+    }
+
+    @Test
+    fun `合并疑似重复时补齐或替换子分类`() {
+        val existingOther = entry(
+            timeMillis = 1_700_000_001_000L,
+            note = "旧商户",
+        ).copy(category = "其他", subCategory = null)
+        val incomingFood = existingOther.copy(
+            category = "餐饮",
+            subCategory = "奶茶咖啡",
+            note = "新商户",
+        )
+
+        val replaced = ImportDedup.mergeInto(existingOther, incomingFood)
+        assertEquals("餐饮", replaced.category)
+        assertEquals("奶茶咖啡", replaced.subCategory)
+
+        val existingFood = incomingFood.copy(subCategory = null)
+        val supplemented = ImportDedup.mergeInto(existingFood, incomingFood)
+        assertEquals("餐饮", supplemented.category)
+        assertEquals("奶茶咖啡", supplemented.subCategory)
+    }
+
+    private fun entry(timeMillis: Long, note: String): LedgerEntry = LedgerEntry(
+        amount = 10.0,
+        type = "expense",
+        category = "餐饮",
+        time = "2023-11-14 22:13:21",
+        timeMillis = timeMillis,
+        note = note,
+        source = "测试",
+        subCategory = "早中晚餐",
+    )
 }

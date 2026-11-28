@@ -4,6 +4,7 @@ import android.content.Context
 import com.eta.autoledger.util.AppDateFormats
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import java.util.Calendar
 
 data class SubCategoryShare(
@@ -209,6 +210,16 @@ object ReportRepository {
             )
         }
     }
+
+    /** 柱状图联动使用的只读分类聚合，不改变当前报表周期状态。 */
+    fun observeCategoryBreakdowns(
+        context: Context,
+        startMillis: Long,
+        endMillis: Long,
+        income: Boolean,
+    ): Flow<List<CategoryBreakdown>> = LedgerRepository.dao(context)
+        .observeCategories(startMillis, endMillis, if (income) 1 else 0)
+        .map(::buildCategoryBreakdowns)
 }
 
 /** 把「主分类 + 子分类」原始聚合折叠为主分类总额与子分类占比。 */

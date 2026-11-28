@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import androidx.room.Transaction
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.Flow
 
 data class Bucket(val bucket: String, val total: Double)
@@ -92,6 +93,7 @@ data class TotalsRow(
     @ColumnInfo(name = "inc_amount") val income: Double,
 )
 
+@Immutable
 data class Summary(
     val todayExpense: Double = 0.0,
     val monthExpense: Double = 0.0,

@@ -171,7 +171,7 @@ fun OilDialog(
                                 color = colors.inkMuted,
                             )
                         }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(8.dp))
                     }
                     content()
                 }

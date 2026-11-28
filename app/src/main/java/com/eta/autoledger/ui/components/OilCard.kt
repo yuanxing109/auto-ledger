@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,7 +45,9 @@ fun OilCard(
     val colors = OilTheme.colors
     val dimens = OilTheme.dimens
     val resolvedShape = shape ?: OilTheme.shapes.card
-    val resolvedPadding = contentPadding ?: PaddingValues(dimens.cardPadding)
+    val resolvedPadding = contentPadding ?: remember(dimens.cardPadding) {
+        PaddingValues(dimens.cardPadding)
+    }
     val resolvedFill = when {
         containerColor != Color.Unspecified -> containerColor
         tone == OilCardTone.Hero -> colors.heroSurface
@@ -58,13 +59,23 @@ fun OilCard(
         OilCardTone.Raised -> colors.line
         OilCardTone.Base -> colors.line
     }
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.99f else 1f,
-        label = "oil-card-press",
-    )
-    val clickModifier = if (onClick == null) {
+    val interactionSource = remember(onClick == null) {
+        if (onClick == null) null else MutableInteractionSource()
+    }
+    val pressed = if (interactionSource == null) {
+        false
+    } else {
+        interactionSource.collectIsPressedAsState().value
+    }
+    val scale = if (interactionSource == null) {
+        1f
+    } else {
+        animateFloatAsState(
+            targetValue = if (pressed) 0.99f else 1f,
+            label = "oil-card-press",
+        ).value
+    }
+    val clickModifier = if (interactionSource == null || onClick == null) {
         Modifier
     } else {
         Modifier.clickable(
@@ -73,34 +84,43 @@ fun OilCard(
             onClick = onClick,
         )
     }
+    val elevationModifier = if (tone == OilCardTone.Raised) {
+        remember(resolvedShape, dimens.gapSmall, colors.shadow) {
+            Modifier.shadow(
+                elevation = dimens.gapSmall,
+                shape = resolvedShape,
+                ambientColor = colors.shadow,
+                spotColor = colors.shadow,
+            )
+        }
+    } else {
+        Modifier
+    }
+    val pressModifier = if (interactionSource == null) {
+        Modifier
+    } else {
+        Modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+    }
+    val surfaceModifier = remember(resolvedShape, resolvedFill, borderColor) {
+        Modifier.drawBehind {
+            drawOilRowSurface(
+                shape = resolvedShape,
+                fill = resolvedFill,
+                stroke = borderColor,
+                strokeWidthDp = 1f,
+            )
+        }
+    }
     Column(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .then(
-                if (tone == OilCardTone.Raised) {
-                    Modifier.shadow(
-                        elevation = dimens.gapSmall,
-                        shape = resolvedShape,
-                        ambientColor = colors.shadow,
-                        spotColor = colors.shadow,
-                    )
-                } else {
-                    Modifier
-                },
-            )
+            .then(pressModifier)
+            .then(elevationModifier)
             .clip(resolvedShape)
             .then(clickModifier)
-            .drawBehind {
-                drawOilRowSurface(
-                    shape = resolvedShape,
-                    fill = resolvedFill,
-                    stroke = borderColor,
-                    strokeWidthDp = 1f,
-                )
-            }
+            .then(surfaceModifier)
             .padding(resolvedPadding),
         content = content,
     )

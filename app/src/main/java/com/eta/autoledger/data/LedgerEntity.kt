@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import androidx.compose.runtime.Immutable
 
 @Entity(
     tableName = "Bill",
@@ -13,6 +14,7 @@ import androidx.room.PrimaryKey
         Index(value = ["transfer_pair_id"]),
     ],
 )
+@Immutable
 data class LedgerEntry(
     /**
      * 主键由 SQLite 自增分配，调用方一律传 0。

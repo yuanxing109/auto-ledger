@@ -6,6 +6,7 @@ import com.eta.autoledger.ui.components.OilText
 import com.eta.autoledger.ui.OilIcons
 import com.eta.autoledger.ui.OilIcon
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.activity.compose.BackHandler
 import com.eta.autoledger.ui.LocalDimens
 import com.eta.autoledger.util.AppDateFormats
@@ -201,11 +202,10 @@ fun SearchScreen(onClose: () -> Unit) {
         )
 
         // ② Oil 搜索框（全宽，300ms 防抖在 LaunchedEffect 里）
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 14.dp, vertical = 4.dp),
         ) {
             OilTextField(
                 value = keyword,
@@ -252,12 +252,12 @@ fun SearchScreen(onClose: () -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Chip(
-                label = if (activeCount > 0) "⚙ 筛选 $activeCount" else "⚙ 筛选",
+                label = if (activeCount > 0) "筛选 · $activeCount" else "筛选",
                 selected = activeCount > 0,
                 onClick = { showFilter = true },
             )
@@ -298,7 +298,7 @@ fun SearchScreen(onClose: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OilText("共 ${results.size} 笔", style = OilTheme.typography.caption.copy(color = LedgerTheme.textSecondary))
@@ -367,8 +367,8 @@ fun SearchScreen(onClose: () -> Unit) {
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 82.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 76.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 groups.forEach { (day, list) ->
                     // 当天支出也走单次遍历：原来是 filter 出一份新 list 再 sumOf，
@@ -591,7 +591,7 @@ private fun DayHeader(dayTitle: String, dayExpense: Double) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 4.dp),
+            .padding(top = 5.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OilText(dayTitle, style = OilTheme.typography.caption, color = LedgerTheme.textSecondary)
@@ -621,7 +621,7 @@ private fun Chip(
             .background(bg)
             .border(0.5.dp, bd, shape)
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
     ) {
         OilText(text, style = OilTheme.typography.caption, color = fg)
     }
@@ -640,7 +640,8 @@ private fun AmountBox(
             .clip(shape)
             .background(LedgerTheme.surface)
             .border(1.dp, LedgerTheme.borderSoft, shape)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .heightIn(min = 42.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         BasicTextField(
@@ -755,6 +756,8 @@ private fun FilterSheet(
     val context = LocalContext.current
     val cats = remember(type) { catsOf(context, type) }
     var preview by remember { mutableStateOf<Int?>(null) }
+    var showCategories by rememberSaveable { mutableStateOf(categories.isNotEmpty()) }
+    var showAmountAndSort by rememberSaveable { mutableStateOf(minAmount.isNotBlank() || maxAmount.isNotBlank() || sort != 0) }
 
     LaunchedEffect(range, type, categories, minAmount, maxAmount, keyword) {
         delay(200)
@@ -773,14 +776,12 @@ private fun FilterSheet(
         }.getOrNull()
     }
 
-    // 收编到统一 OilDialog：底部半屏面板用 align=BottomCenter + heightFraction，
-    // 只圆上面两角；面板自身铺满宽度、内容区自己撑高，所以 contentPadding 传 0。
+    // 底部筛选面板：默认按内容自适应高度，展开分类后最高到可滚动区域。
     OilDialog(
         show = show,
         align = Alignment.BottomCenter,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         widthFraction = 1f,
-        heightFraction = 0.9f,
         outsideMargin = DpSize(0.dp, 0.dp),
         contentPadding = PaddingValues(0.dp),
         onDismissRequest = onDismiss,
@@ -789,8 +790,8 @@ private fun FilterSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = 16.dp),
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -800,34 +801,34 @@ private fun FilterSheet(
                     .clip(RoundedCornerShape(4.dp))
                     .background(LedgerTheme.divider),
             )
-            Spacer(Modifier.height(14.dp))
-            OilText("筛选", style = OilTheme.typography.pageTitle.copy(color = LedgerTheme.text))
+            Spacer(Modifier.height(5.dp))
+            OilText("筛选账单", style = OilTheme.typography.sectionTitle.copy(color = LedgerTheme.text))
         }
 
-        // ---- 可滚动内容区（weight 占满剩余高度，内容超长上下滑动）----
+        // ---- 可滚动内容区：收起时贴合内容，展开后最高 520dp ----
         Column(
             modifier = Modifier
-                .weight(1f)
                 .fillMaxWidth()
+                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(top = 14.dp),
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp),
         ) {
             SectionLabel("时间")
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 RANGE_LABELS.forEach { (v, label) ->
                     Chip(label = label, selected = range == v, onClick = { onRange(v) })
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(8.dp))
 
             SectionLabel("类型")
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 TYPE_LABELS.forEach { (v, label) ->
                     Chip(label = label, selected = type == v, onClick = { onType(v) })
@@ -835,21 +836,19 @@ private fun FilterSheet(
             }
 
             if (cats.isNotEmpty()) {
-                Spacer(Modifier.height(14.dp))
-                SectionLabel("分类（可多选）")
-                // 分类数量多：单独限高 + 内滚动，避免把整个弹窗撑爆
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 160.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
+                Spacer(Modifier.height(8.dp))
+                FilterExpandRow(
+                    label = if (categories.isEmpty()) "选择分类" else "选择分类 · ${categories.size}",
+                    expanded = showCategories,
+                    onClick = { showCategories = !showCategories },
+                )
+                AnimatedVisibility(visible = showCategories) {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         cats.forEach { name ->
-                            // selected 用纯分类名比较；图标与文字分开传
                             OilChoiceChip(
                                 text = name,
                                 icon = CategoryStore.emoji(name),
@@ -865,28 +864,35 @@ private fun FilterSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
-            SectionLabel("金额（元）")
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AmountBox(modifier = Modifier.weight(1f), value = minAmount, hint = "最低", onChange = onMin)
-                OilText("—", style = OilTheme.typography.caption.copy(color = LedgerTheme.textTertiary))
-                AmountBox(modifier = Modifier.weight(1f), value = maxAmount, hint = "最高", onChange = onMax)
-            }
-
-            Spacer(Modifier.height(14.dp))
-            SectionLabel("排序")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SORT_LABELS.forEach { (v, label) ->
-                    Chip(label = label, selected = sort == v, onClick = { onSort(v) })
+            Spacer(Modifier.height(8.dp))
+            FilterExpandRow(
+                label = "金额与排序",
+                expanded = showAmountAndSort,
+                onClick = { showAmountAndSort = !showAmountAndSort },
+            )
+            AnimatedVisibility(visible = showAmountAndSort) {
+                Column {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AmountBox(modifier = Modifier.weight(1f), value = minAmount, hint = "最低金额", onChange = onMin)
+                        OilText("—", style = OilTheme.typography.caption.copy(color = LedgerTheme.textTertiary))
+                        AmountBox(modifier = Modifier.weight(1f), value = maxAmount, hint = "最高金额", onChange = onMax)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SORT_LABELS.forEach { (v, label) ->
+                            Chip(label = label, selected = sort == v, onClick = { onSort(v) })
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
         }
 
         // ---- 固定底部操作栏：始终可见、可点击 ----
@@ -895,7 +901,7 @@ private fun FilterSheet(
                 .fillMaxWidth()
                 .background(LedgerTheme.surface)
                 .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -903,7 +909,7 @@ private fun FilterSheet(
             Box(
                 modifier = Modifier
                     .weight(0.62f)
-                    .height(48.dp)
+                    .height(42.dp)
                     .clip(resetShape)
                     .background(LedgerTheme.surfacePressed)
                     .border(1.dp, LedgerTheme.border, resetShape)
@@ -921,7 +927,7 @@ private fun FilterSheet(
             Box(
                 modifier = Modifier
                     .weight(1.38f)
-                    .height(48.dp)
+                    .height(42.dp)
                     .clip(applyShape)
                     .background(if (applyPressed) LedgerTheme.accentPressed else LedgerTheme.accent)
                     .clickable(
@@ -947,6 +953,26 @@ private fun SectionLabel(text: String) {
         text = text,
         style = OilTheme.typography.caption,
         color = OilTheme.colors.inkMuted,
-        modifier = Modifier.padding(bottom = 8.dp),
+        modifier = Modifier.padding(bottom = 6.dp),
     )
+}
+
+@Composable
+private fun FilterExpandRow(label: String, expanded: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OilText(label, style = OilTheme.typography.caption, color = OilTheme.colors.inkMuted)
+        Spacer(Modifier.weight(1f))
+        OilText(
+            if (expanded) "收起" else "展开",
+            style = OilTheme.typography.label,
+            color = OilTheme.colors.accent,
+        )
+    }
 }

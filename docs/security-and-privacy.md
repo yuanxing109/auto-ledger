@@ -123,7 +123,8 @@ WebDAV JSON 备份是明文账目文件。它依赖 WebDAV 服务端的安全、
 - 没有提交本地配置或签名文件。
 - release 仍禁止明文流量。
 - 敏感字段仍通过 `SecurePrefs`。
-- FileProvider 只映射 `cache/photos`、`cache/exports` 和 `cache/report-shares` 三个专用目录。
+- FileProvider 只映射 `cache/photos` 和 `cache/report-shares` 两个专用目录。
+- 用户主动导出的 CSV / XLSX 写入公共 `Download/AutoLedger/`，属于用户可见的敏感文件。
 - 新日志不含凭据。
 - AI 输出原文不进入用户界面。
 - APK 只包含预期资源。

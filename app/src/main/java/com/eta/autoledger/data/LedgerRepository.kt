@@ -184,21 +184,43 @@ object LedgerRepository {
         }
     }
 
-    /** 导入去重：优先交易单号，其次「毫秒时间 + 金额 + 收支」指纹；返回实际新增数。 */
-    suspend fun addImported(context: Context, entries: List<LedgerEntry>): Int {
+    /**
+     * 兼容入口：保留原有签名与「单号优先、时间金额方向指纹兜底」策略。
+     * 自动入账和无需预览的直连导入继续使用这条路径。
+     */
+    suspend fun addImported(context: Context, entries: List<LedgerEntry>): Int =
+        addImportedInternal(context, entries, exactPersistenceIdentity = false)
+
+    /**
+     * 导入预览已经完成模糊判重，用户确认后的写入必须使用完整行身份。
+     * 这样 KEEP 的同指纹独立交易不会丢失，同时库内/批内完全重复仍会被过滤。
+     */
+    internal suspend fun addImportedFromPlan(context: Context, entries: List<LedgerEntry>): Int =
+        addImportedInternal(context, entries, exactPersistenceIdentity = true)
+
+    private suspend fun addImportedInternal(
+        context: Context,
+        entries: List<LedgerEntry>,
+        exactPersistenceIdentity: Boolean,
+    ): Int {
         if (entries.isEmpty()) return 0
         val dao = dao(context)
         val rowIds = transferMutex.withLock {
             // 去重快照与插入必须同一串行区，否则两个自动入口可能同时通过 keys 过滤。
-            val keys = mutableSetOf<String>()
-            dao.importRows().forEach { row ->
-                row.externalId?.takeIf { it.isNotBlank() }?.let(keys::add)
-                keys.add(fingerprint(row.timestamp, row.amount, row.type))
-            }
             val normalized = entries.map { it.normalized() }
-            val toInsert = normalized
-                .filter { entry -> keys.add(entry.importKey()) }
-                .distinctBy { entry -> entry.importKey() }
+            val toInsert = if (exactPersistenceIdentity) {
+                val existing = dao.getAllOnceReal().map { it.normalized() }
+                ImportDedup.selectNewForPersistence(normalized, existing)
+            } else {
+                val keys = mutableSetOf<String>()
+                dao.importRows().forEach { row ->
+                    row.externalId?.takeIf { it.isNotBlank() }?.let(keys::add)
+                    keys.add(fingerprint(row.timestamp, row.amount, row.type))
+                }
+                normalized
+                    .filter { entry -> keys.add(entry.importKey()) }
+                    .distinctBy { entry -> entry.importKey() }
+            }
             if (toInsert.isEmpty()) return@withLock emptyList()
             val inserted = dao.insertAll(toInsert)
             val insertedRows = inserted.mapNotNull { id ->
@@ -309,6 +331,18 @@ object LedgerRepository {
             monthCount = d.countRange(monthStart.timeInMillis, monthEnd.timeInMillis),
             sevenDayExpenses = sevenDayExpenses,
         )
+    }
+
+    /** 首页今日收入专用查询，避免为了一个数字执行整套小部件聚合。 */
+    suspend fun todayIncome(context: Context): Double {
+        val todayStart = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val tomorrow = (todayStart.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+        return dao(context).sumIncomeOnce(todayStart.timeInMillis, tomorrow.timeInMillis)
     }
 
     /** 提醒用的区间汇总：三条聚合查询，不读整表。 */

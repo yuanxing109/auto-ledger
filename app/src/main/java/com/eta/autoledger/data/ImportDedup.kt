@@ -47,7 +47,7 @@ object ImportDedup {
     data class Plan(
         val fresh: List<LedgerEntry>,
         val suspects: List<Suspect>,
-        /** 解析出来但直接丢掉的条数：外部单号已在库里，或同一文件内重复。 */
+        /** 解析出来但直接丢掉的条数：外部单号已在库里，或同一文件内完全相同。 */
         val skipped: Int = 0,
     ) {
         /** 文件里一共解析出多少条（含被跳过的）。 */
@@ -57,7 +57,7 @@ object ImportDedup {
 
         /** 预览弹窗顶部那句话，措辞固定，便于用户一眼看出三个数各自含义。 */
         val summary: String
-            get() = "共解析 " + total + " 条，跳过老数据 " + skipped + " 条，" +
+            get() = "共解析 " + total + " 条，已存在或文件内重复 " + skipped + " 条，" +
                 "发现 " + suspects.size + " 条疑似与其他来源重复"
     }
 
@@ -85,15 +85,14 @@ object ImportDedup {
         var skipped = 0
         for (raw in incoming) {
             val entry = stamp(raw)
-            val bucket = (entry.timeMillis / 60_000L).toString()
-            val fingerprint = entry.type + "|" + FingerprintCodec.amountFenToken(entry.amount) + "|" + bucket
+            val fingerprint = fileIdentity(entry)
             // 老数据：外部单号已经在库里，直接跳过（重复导入同一份 CSV 就靠这条兜住）
             val ext = entry.externalId
             if (!ext.isNullOrBlank() && existingIds.contains(ext)) {
                 skipped++
                 continue
             }
-            // 同一批文件里自己重复的行，只留第一条
+            // 只跳过同一文件里逐字段完全相同的行。同分钟同金额的两笔真实交易必须都保留。
             if (!seen.add(fingerprint)) {
                 skipped++
                 continue
@@ -191,7 +190,9 @@ object ImportDedup {
                 }
             }
         }
-        val added = if (keep.isEmpty()) 0 else LedgerRepository.addImported(context, keep)
+        // 预览阶段已经完成模糊判重。用户确认保留的行的身份必须在这里保持完整，
+        // 不能再退回到「时间 + 金额 + 收支」三段指纹而被误吞。
+        val added = if (keep.isEmpty()) 0 else LedgerRepository.addImportedFromPlan(context, keep)
         LedgerRepository.releaseInvalidTransferPairs(context)
         return CommitResult(added = added, merged = merged, skipped = skipped)
     }
@@ -204,9 +205,16 @@ object ImportDedup {
             incoming.category.isBlank() || incoming.category == "其他" -> existing.category
             else -> existing.category
         }
+        val subCategory = when {
+            category != existing.category -> incoming.subCategory
+            existing.subCategory.isNullOrBlank() -> incoming.subCategory
+            incoming.subCategory.isNullOrBlank() -> existing.subCategory
+            else -> existing.subCategory
+        }
         return existing.copy(
             note = note,
             category = category,
+            subCategory = subCategory,
             externalId = existing.externalId ?: incoming.externalId,
             time = if (existing.time.isBlank()) incoming.time else existing.time,
             timeMillis = if (existing.timeMillis <= 0L) incoming.timeMillis else existing.timeMillis,
@@ -214,6 +222,43 @@ object ImportDedup {
     }
 
     fun decisions(plan: Plan, action: Action): List<Action> = List(plan.suspects.size) { action }
+
+    /** 文件内身份：精确时间、金额、方向、备注、分类、子类与来源都相同才算同一行。 */
+    internal fun fileIdentity(entry: LedgerEntry): String = buildString {
+        append(entry.timeMillis)
+        append('|')
+        append(entry.type)
+        append('|')
+        append(FingerprintCodec.amountFenToken(entry.amount))
+        append('|')
+        append(entry.note.trim())
+        append('|')
+        append(entry.category)
+        append('|')
+        append(entry.subCategory.orEmpty())
+        append('|')
+        append(entry.source)
+        append('|')
+        append(entry.externalId.orEmpty())
+    }
+
+    /**
+     * 预览确认后的落库身份。外部单号存在时唯一，否则必须比较整行内容，
+     * 不能只靠时间和金额吞掉备注不同的独立交易。
+     */
+    internal fun persistenceIdentity(entry: LedgerEntry): String =
+        entry.externalId?.takeIf { it.isNotBlank() }
+            ?.let { "external:$it" }
+            ?: "row:${fileIdentity(entry)}"
+
+    /** 过滤库中已存在项和本批完全重复项，但保留同金额、同时间的独立交易。 */
+    internal fun selectNewForPersistence(
+        incoming: List<LedgerEntry>,
+        existing: Collection<LedgerEntry>,
+    ): List<LedgerEntry> {
+        val seen = existing.mapTo(HashSet(existing.size)) { persistenceIdentity(it) }
+        return incoming.filter { seen.add(persistenceIdentity(it)) }
+    }
 
     /** 商户名相似度：包含关系给高分，否则用二元组重合率。 */
     fun nameScore(a: String, b: String): Double {

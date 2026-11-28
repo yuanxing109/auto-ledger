@@ -6,6 +6,7 @@ import com.eta.autoledger.ui.components.OilText
 import com.eta.autoledger.ui.components.OilIconButton
 import com.eta.autoledger.ui.components.OilScaffold
 import com.eta.autoledger.ui.components.OilButton
+import com.eta.autoledger.ui.components.OilButtonVariant
 import com.eta.autoledger.ui.OilIcons
 import com.eta.autoledger.ui.OilIcon
 import androidx.core.content.edit
@@ -93,6 +94,7 @@ import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.data.ImportDedup
 import com.eta.autoledger.data.CsvImporter
 import com.eta.autoledger.data.XlsxImporter
+import com.eta.autoledger.data.LedgerRepository
 import com.eta.autoledger.network.AiClient
 import com.eta.autoledger.reminder.ReminderScheduler
 import com.eta.autoledger.service.LedgerNotificationListener
@@ -260,7 +262,7 @@ private fun MainPage(onOpen: (SettingsPage) -> Unit) {
             OilSettingsDivider()
             SettingsNavigationRow(
                 title = "数据与备份",
-                summary = "导入、导出与 WebDAV 云备份",
+                summary = "导入、导出、云备份与数据清理",
                 onClick = { onOpen(SettingsPage.DataBackup) },
             )
             OilSettingsDivider()
@@ -281,7 +283,7 @@ private fun MainPage(onOpen: (SettingsPage) -> Unit) {
             OilSettingsDivider()
             SettingsNavigationRow(
                 title = "权限与后台",
-                summary = "通知使用权、电池白名单、通知渠道与数据清理",
+                summary = "通知使用权、电池白名单与通知渠道",
                 onClick = { onOpen(SettingsPage.SysAccess) },
             )
             OilSettingsDivider()
@@ -310,14 +312,14 @@ private fun SettingsNavigationRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 72.dp)
+            .heightIn(min = 62.dp)
             .clickable(
                 interactionSource = interaction,
                 indication = LocalIndication.current,
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = LocalDimens.current.cardPadding, vertical = LocalDimens.current.gap),
+            .padding(horizontal = LocalDimens.current.cardPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -355,9 +357,13 @@ private fun LedgerSettingsPage(onOpen: (SettingsPage) -> Unit) {
     }
 }
 
-/** 「数据与备份」分组页：导入 / 导出 / 云备份。 */
+/** 「数据与备份」分组页：导入、导出、云备份与危险操作。 */
 @Composable
 private fun DataBackupPage(onOpen: (SettingsPage) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = LocalSnackbar.current
+    var showClearConfirm by remember { mutableStateOf(false) }
     OilSettingsPageColumn {
         OilSettingsGroup {
             OilSettingsRow(
@@ -380,6 +386,45 @@ private fun DataBackupPage(onOpen: (SettingsPage) -> Unit) {
             )
         }
         OilHintText("导入用于把别的 App 的账单搬进来；云备份用于换机和防丢。")
+        OilSettingsGroup {
+            OilSettingsRow(
+                title = "清空记账数据",
+                summary = "删除全部账目，操作不可恢复",
+                danger = true,
+                onClick = { showClearConfirm = true },
+            )
+        }
+    }
+
+    OilDialog(
+        show = showClearConfirm,
+        title = "清空所有账目？",
+        summary = "该操作不可恢复，确定要删除全部记账数据吗？",
+        maxWidth = 420.dp,
+        outsideMargin = DpSize(24.dp, 24.dp),
+        onDismissRequest = { showClearConfirm = false },
+    ) {
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OilButton(
+                text = "取消",
+                variant = OilButtonVariant.Secondary,
+                onClick = { showClearConfirm = false },
+                modifier = Modifier.weight(1f),
+            )
+            OilButton(
+                text = "清空",
+                variant = OilButtonVariant.Danger,
+                onClick = {
+                    scope.launch {
+                        LedgerRepository.clear(context)
+                        snackbar.show("已清空记账数据")
+                    }
+                    showClearConfirm = false
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
@@ -959,7 +1004,7 @@ private fun FeaturesPage(prefs: AppPrefs, onAi: () -> Unit) {
             OilSettingsDivider()
             OilSettingsRow(title = "AI 模型与自动化", summary = "配置模型、Key 与 Prompt", onClick = onAi)
         }
-        OilHintText("「清空记账数据」已移到「权限与后台」页底部，避免误触。")
+        OilHintText("账目导入、导出、备份与清空统一放在「数据与备份」。")
     }
 }
 

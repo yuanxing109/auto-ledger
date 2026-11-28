@@ -6,35 +6,127 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
-import java.util.regex.Pattern
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.Calendar
+import java.util.Locale
 
+/**
+ * CSV / TSV 导入器。
+ *
+ * 不依赖固定表头、列顺序或某一家账单模板。每条记录先做真正的 CSV/TSV 分词，
+ * 再从整行提取时间、金额和明确方向，最后把整行交给 [NotificationRules] 的内置解析内核
+ * 推断分类与收支语义。导入层只负责把结果重新组装成 [LedgerEntry]。
+ */
 object CsvImporter {
 
-    private val dateRegex = Pattern.compile("\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}(?:[ T]\\d{1,2}:\\d{2}(?::\\d{2})?)")
-    private val amountRegex = Pattern.compile("-?\\d+(?:\\.\\d{1,2})?")
-
-    /**
-     * 单笔记账的合理上限。
-     *
-     * 超过 100 万基本只有一种可能：解析错位把「交易订单号 / 商家订单号 / 流水号」
-     * 当成了金额。这类长数字串动辄 20 位以上，直接 toDouble() 会溢出成天文数字
-     * （甚至 Double.MAX_VALUE / Infinity），必须在入库前拦掉。
-     */
     private const val MAX_REASONABLE_AMOUNT = 1_000_000.0
-
-    /** 金额整数部分最多几位：9 位足够覆盖到亿级，再长必然是单号。 */
     private const val MAX_AMOUNT_INTEGER_DIGITS = 9
+    private const val MAX_SOURCE_LENGTH = 40
+
+    private val absoluteDateTimeRegex = Regex(
+        """(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?""",
+    )
+    private val compactDateTimeRegex = Regex(
+        """(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:([01]\d|2[0-3])([0-5]\d)([0-5]\d))?""",
+    )
+    private val amountCellRegex = Regex(
+        """^(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?)\s*(?:元)?$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val decimalAmountRegex = Regex(
+        """(?<![\d.,])((?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2}))(?![\d.])""",
+    )
+    private val longNumberRegex = Regex("""\d{10,}""")
+    private val bracketTextRegex = Regex("""【([^】]{2,80})】""")
+    private val merchantLabelRegex = Regex(
+        """(?:商户(?:名称|信息)?|交易商户|收款方|对方户名)\s*[：:]\s*([^，,。；;]+)""",
+    )
+    private val merchantAfterFlowRegex = Regex(
+        """(?:在|给|向(?!您))\s*([^，,。；;\n]{1,40}?)\s*(?:消费|扣款|转账|支付)(?=\s*[¥￥]?\s*\d)""",
+    )
+    private val paymentRailPrefixRegex = Regex(
+        """^(?:(?:财付通|微信支付|支付宝|云闪付)[-—])+""",
+    )
+    private val bankEnvelopeRegex = Regex(
+        """^[【\[]?[^】\]]{1,20}(?:银行|信用社)[】\]]?\s*""",
+    )
+    private val accountRegex = Regex("""您(?:的)?账户\s*[\d*]+\s*""")
+    private val dateNoiseRegex = Regex(
+        """(?:\d{4}[-/年])?\d{1,2}(?:月|[-/])\d{1,2}日?|(?:上午|下午)?\d{1,2}:\d{2}(?::\d{2})?""",
+    )
+    private val amountNoiseRegex = Regex(
+        """(?:人民币)?\s*[¥￥]?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?""",
+    )
+    private val transactionNoiseRegex = Regex(
+        """发生快捷支付扣款|快捷支付扣款|快捷支付|交易成功|扣款成功|消费成功|消费|转账""",
+    )
+    private val bankBalanceNoiseRegex = Regex("""余额|可用额度|积分|优惠|客服|如有疑问|账单""")
+    private val nonTransactionStatusRegex = Regex(
+        """^(?:退款失败|消费失败|扣款失败|扣费失败|还款失败|转账失败|支付失败|付款失败|交易失败|""" +
+            """交易关闭|已关闭|已撤销|撤销交易|未支付|待支付|待付款)(?:[（(][^）)]*[）)])?$""",
+    )
+    private val successfulStatusRegex = Regex(
+        """支付成功|交易成功|付款成功|已支付|已付款|已存入零钱|退款成功""",
+    )
+    private val sourceHintRegex = Regex("""通知|短信|来源|导入|微信|支付宝|银行|Excel|CSV""", RegexOption.IGNORE_CASE)
+    private val paymentMethodRegex = Regex(
+        """^(?:余额|花呗|零钱|零钱通|银行卡|信用卡|借记卡|储蓄卡|云闪付|现金|其他方式)$""",
+    )
+    private val technicalIdentifierRegex = Regex("""[A-Za-z0-9_-]{4,}""")
+    private val leadingZeroNumberRegex = Regex("""^0\d+$""")
+    private val excelSerialRegex = Regex("""^\d{5}(?:\.\d+)?$""")
+    private val nonNoteTokenRegex = Regex(
+        """^(?:商户|商户消费|扫二维码|二维码收款|转账|群收款|红包|退款|已存入零钱|当前状态)$""",
+    )
+    private val wechatExternalIdRegex = Regex("""wx[A-Za-z0-9_-]{3,63}""", RegexOption.IGNORE_CASE)
+    private val alipayOrderIdRegex = Regex("""20(?:2\d|30)\d{10,36}""")
+    private val fieldDelimiterRegex = Regex("""[\t\r\n，,；;]+""")
+    private val noteControlRegex = Regex("""[\t\r\n；;]+""")
+    private val leadingPunctuationSpaceRegex = Regex("""\s+,""")
+    private val commaSpacingRegex = Regex(""",\s*""")
+    private val nonAmountColumnHintRegex = Regex(
+        """余额|优惠|手续费|可用额度|剩余|积分|数量|尾号|卡号|账号|订单号|单号|状态|支付方式""",
+    )
+    private val timeColumnHintRegex = Regex("""时间|日期|date|time""", RegexOption.IGNORE_CASE)
+    private val amountColumnHintRegex = Regex("""金额|发生额|收支金额|交易额|amount""", RegexOption.IGNORE_CASE)
+    private val categoryColumnHintRegex = Regex("""分类|category""", RegexOption.IGNORE_CASE)
+    private val subCategoryColumnHintRegex = Regex("""子类|二级分类|subcategory""", RegexOption.IGNORE_CASE)
+    private val typeColumnHintRegex = Regex("""收支|类型|方向|type|direction""", RegexOption.IGNORE_CASE)
+    private val noteColumnHintRegex = Regex("""备注|说明|摘要|note|remark|memo""", RegexOption.IGNORE_CASE)
+    private val repeatedSpaceRegex = Regex("""\s+""")
+
+    private enum class ImportProfile {
+        ALIPAY,
+        WECHAT,
+        GENERIC,
+    }
+
+    private data class CsvRecord(val cells: List<String>)
+    private data class TableLayout(
+        val width: Int,
+        val headerIndex: Int?,
+        val firstDataIndex: Int,
+    )
+    private data class ColumnSemantics(
+        val timeIndexes: Set<Int> = emptySet(),
+        val amountIndex: Int? = null,
+        val categoryIndex: Int? = null,
+        val subCategoryIndex: Int? = null,
+        val typeIndex: Int? = null,
+        val noteIndex: Int? = null,
+    )
+    private data class TimeEvidence(val millis: Long, val cellIndex: Int?)
+    private data class AmountEvidence(
+        val amount: Double,
+        val cellIndex: Int,
+        val hasCurrencyMarker: Boolean,
+    )
 
     /**
      * 把账单文件字节解码成文本。
      *
-     * 支付宝导出的 CSV 既有 UTF-8 也有 GBK / GB18030，历史版本还有纯 GBK。
-     * 如果一律按 UTF-8 硬读，GBK 文件里的中文会全部变成替换字符，
-     * 于是「交易时间 / 交易分类 / 金额」这些表头关键词一个都匹配不上，
-     * 解析器会掉进逐行正则的兜底分支 —— 那正是「订单号当金额、金额溢出、
-     * 不计收支被当成支出」这一串灾难的直接起点。
-     *
-     * 判定顺序：UTF-8 BOM → 严格 UTF-8 → GB18030（兼容 GBK / GB2312）。
+     * 判定顺序：UTF-8 BOM -> 严格 UTF-8 -> GB18030（兼容 GBK / GB2312）。
      */
     fun decode(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
@@ -56,262 +148,601 @@ object CsvImporter {
             .onUnmappableCharacter(CodingErrorAction.REPORT)
             .decode(ByteBuffer.wrap(bytes))
             .toString()
-    } catch (e: CharacterCodingException) {
+    } catch (_: CharacterCodingException) {
         null
     }
 
     /** 只解析不入库：导入预览要先看清单，再由用户决定写哪些。 */
     fun parse(raw: String): List<LedgerEntry> {
-        val lines = raw.lineSequence()
-            .map { it.trim().trim('\uFEFF') }
-            .filter { it.isNotBlank() }
-            .toList()
-        if (lines.isEmpty()) return emptyList()
-        val (validFrom, validTo) = parseFileRange(raw)
+        val text = raw.trim('\uFEFF')
+        if (text.isBlank()) return emptyList()
 
-        // 支付宝账单优先：它的表头前面有 20 多行导出说明，且列名与微信不同，
-        // 必须走独立的按列名取值分支，不能和微信共用一套启发式。
-        val alipayHeader = findAlipayHeader(lines)
-        if (alipayHeader >= 0) {
-            return parseAlipay(lines, alipayHeader, validFrom, validTo)
-        }
-
-        val headerIndex = lines.indexOfFirst { line ->
-            val cells = parseLine(line, detectDelimiter(line))
-            cells.any { it.contains("金额") } &&
-                cells.any { it.contains("时间") || it.contains("日期") } &&
-                cells.any { it.contains("收/支") || it.contains("收支") || it.contains("交易类型") }
-        }
-
+        val delimiter = detectDelimiter(text)
+        val profile = detectProfile(text)
         val result = mutableListOf<LedgerEntry>()
-        if (headerIndex >= 0) {
-            val delimiter = detectDelimiter(lines[headerIndex])
-            val header = parseLine(lines[headerIndex], delimiter)
-            val isWechat = header.any { it.contains("交易单号") } || header.any { it.contains("交易类型") }
-
-            val timeIdx = header.indexOfFirst { it.contains("交易时间") || it.contains("时间") || it.contains("日期") }
-            val amountIdx = header.indexOfFirst { it.contains("金额") }
-            val typeIdx = header.indexOfFirst { it.contains("收/支") || it == "收支" || it.contains("收支") }
-            val tradeTypeIdx = header.indexOfFirst { it.contains("交易类型") }
-            val counterpartIdx = header.indexOfFirst { it.contains("交易对方") }
-            val productIdx = header.indexOfFirst { it.contains("商品") }
-            val remarkIdx = header.indexOfFirst { it.contains("备注") }
-            val orderIdx = header.indexOfFirst { it.contains("交易单号") }
-            val categoryIdx = header.indexOfFirst { it.contains("记账分类") || (it.contains("分类") && !it.contains("子类")) }
-            val subCategoryIdx = header.indexOfFirst { it.contains("子类") }
-
-            lines.drop(headerIndex + 1).forEach { line ->
-                if (line.contains("--------")) return@forEach
-                val cells = parseLine(line, delimiter)
-                if (cells.size <= maxOf(amountIdx, 0)) return@forEach
-                val rawType = cells.getOrNull(typeIdx).orEmpty().trim()
-                if (rawType.contains("中性") || rawType.contains("不计收支")) return@forEach
-                val amount = parseAmount(cells.getOrNull(amountIdx).orEmpty()) ?: return@forEach
-                if (amount <= 0.0) return@forEach
-
-                val rawTime = cells.getOrNull(timeIdx).orEmpty().ifBlank { LedgerRepository.formatTime() }
-                val order = cells.getOrNull(orderIdx).orEmpty().trim()
-                var time = normalizeTime(rawTime)
-                if (!isPlausibleTime(time)) {
-                    val (orderDate, orderClock) = extractOrderDateTime(order, validFrom, validTo)
-                    val clock = Regex("\\d{2}:\\d{2}(?::\\d{2})?").find(rawTime)?.value
-                        ?: clockFromFraction(rawTime)
-                        ?: orderClock
-                    time = when {
-                        orderDate != null && clock != null -> "$orderDate $clock"
-                        orderDate != null -> "$orderDate 00:00:00"
-                        else -> LedgerRepository.formatTime()
-                    }
-                }
-                val tradeType = cells.getOrNull(tradeTypeIdx).orEmpty().trim()
-                val counterpart = cells.getOrNull(counterpartIdx).orEmpty().trim()
-                val product = cells.getOrNull(productIdx).orEmpty().trim()
-                val remark = cells.getOrNull(remarkIdx).orEmpty().trim()
-
-                val isIncome = rawType.contains("收入") ||
-                    (!rawType.contains("支出") && line.contains("收入") && !line.contains("支出"))
-
-                val categoryCell = cells.getOrNull(categoryIdx).orEmpty().trim()
-                val subCell = cells.getOrNull(subCategoryIdx).orEmpty().trim()
-                val category = categoryCell.ifBlank { subCell }.ifBlank {
-                    wechatCategory(tradeType, counterpart, product, remark)
-                }
-
-                val note = if (isWechat) {
-                    listOf(counterpart, product, remark)
-                        .filter { it.isNotBlank() && it != "/" && !it.startsWith("商户单号") }
-                        .distinct()
-                        .joinToString(" · ")
-                        .take(120)
-                } else {
-                    cells.getOrNull(remarkIdx).orEmpty().take(120)
-                }
-
-                val externalId = if (order.isNotBlank() && order != "/") "wx:$order" else null
-
-                result.add(
-                    LedgerEntry(
-                        id = 0L,
-                        amount = amount,
-                        type = if (isIncome) "income" else "expense",
-                        category = category,
-                        time = time,
-                        note = note,
-                        source = if (isWechat) "微信导入" else "CSV 导入",
-                        externalId = externalId,
-                    ),
-                )
+        val records = parseRecords(text, delimiter)
+        val layout = inferTableLayout(records)
+        val columns = inferColumnSemantics(records, layout)
+        val timeColumnIndexes = columns.timeIndexes
+        val nonAmountColumnIndexes = inferNonAmountColumnIndexes(records, layout)
+        records.drop(layout.firstDataIndex).forEach { record ->
+            val cells = record.cells
+            val populatedCells = cells.filter { it.isNotBlank() }
+            if (populatedCells.isEmpty()) return@forEach
+            val line = populatedCells.joinToString(" ")
+            if (line.contains("--------") || cells.any { it.contains("不计收支") || it.contains("中性") }) {
+                return@forEach
             }
-        } else {
-            // 没有表头时的兜底：只接受「日期 + 一个像金额的数字」的行。
-            // 这里同样要拦长串单号，否则乱码文件会把订单号记成天文数字。
-            lines.filterNot { it.contains("金额") || it.contains("交易") }.forEach { line ->
-                if (line.contains("--------")) return@forEach
-                if (line.contains("不计收支") || line.contains("中性")) return@forEach
-                val cleaned = dateRegex.matcher(line).replaceAll(" ")
-                val amount = parseAmountSafe(cleaned) ?: return@forEach
-                val isIncome = line.contains("收入") && !line.contains("支出")
-                result.add(
-                    LedgerEntry(
-                        id = 0L,
-                        amount = amount,
-                        type = if (isIncome) "income" else "expense",
-                        category = detectCategory(line),
-                        time = LedgerRepository.formatTime(),
-                        note = line.take(80),
-                        source = "CSV 导入",
-                    ),
-                )
+            if (cells.any(::isRejectedStatus)) return@forEach
+
+            // 时间必须来自这一条记录本身。缺少时间时宁可跳过，也不使用导入时的当前时间。
+            val time = parseRowTime(cells, line, timeColumnIndexes) ?: return@forEach
+            val amountSearchLine = time.cellIndex
+                ?.takeIf { populatedCells.size > 1 }
+                ?.let { index -> line.replace(cells[index], " ") }
+                ?: line
+            val explicitDirection = columns.typeIndex
+                ?.let { cells.getOrNull(it) }
+                ?.let(::parseTypeColumnValue)
+                ?: parseExplicitDirection(cells)
+            val heuristicDirection = explicitDirection ?: inferDirectionFromLine(line)
+            val categoryHints = if (columns.categoryIndex != null) {
+                columns.categoryIndex
+                    .let { cells.getOrNull(it) }
+                    ?.let(::categoryFromCell)
+                    ?.let(::listOf)
+                    .orEmpty()
+            } else {
+                cells.mapNotNull(::categoryFromCell).distinct()
             }
-        }
-
-        return result
-    }
-
-    // ------------------------------------------------------------------
-    // 支付宝账单
-    // ------------------------------------------------------------------
-
-    /**
-     * 找出支付宝账单真正的表头行。
-     *
-     * 支付宝导出的 CSV 前面有 20 多行说明（账号、起止时间、汇总统计、分隔线），
-     * 表头不在第一行。判定条件是同时出现「交易时间」「交易分类」「金额」三个列名 ——
-     * 说明文字里不会有「交易分类」，所以不会误命中。
-     *
-     * @return 表头行下标；找不到返回 -1。
-     */
-    private fun findAlipayHeader(lines: List<String>): Int {
-        for (i in lines.indices) {
-            val cells = parseLine(lines[i], detectDelimiter(lines[i]))
-            if (cells.size < 3) continue
-            val hasTime = cells.any { it.contains("交易时间") }
-            val hasCategory = cells.any { it.contains("交易分类") }
-            val hasAmount = cells.any { it.contains("金额") }
-            if (hasTime && hasCategory && hasAmount) return i
-        }
-        return -1
-    }
-
-    /** 按列名取下标，绝不写死位置 —— 支付宝不同年份导出的列顺序会变。 */
-    private fun List<String>.indexOfHeader(vararg keywords: String): Int =
-        indexOfFirst { cell -> keywords.any { keyword -> cell.contains(keyword) } }
-
-    /**
-     * 支付宝分支：表头之后逐行取值。
-     *
-     * 与微信分支的差别：
-     * - 分类直接用支付宝的「交易分类」列，再映射到本 App 的分类名；
-     * - 备注固定拼成「商品说明 - 交易对方」，商品说明为空则用交易分类；
-     * - 「不计收支」（花呗还款、转账、提现）与失败/关闭状态一律跳过。
-     */
-    private fun parseAlipay(
-        lines: List<String>,
-        headerIndex: Int,
-        validFrom: String?,
-        validTo: String?,
-    ): List<LedgerEntry> {
-        val delimiter = detectDelimiter(lines[headerIndex])
-        val header = parseLine(lines[headerIndex], delimiter)
-
-        val timeIdx = header.indexOfHeader("交易时间")
-        val categoryIdx = header.indexOfHeader("交易分类")
-        val counterpartIdx = header.indexOfHeader("交易对方")
-        val productIdx = header.indexOfHeader("商品说明", "商品")
-        val directionIdx = header.indexOfHeader("收/支", "收支")
-        val amountIdx = header.indexOfHeader("金额")
-        val statusIdx = header.indexOfHeader("交易状态")
-        val orderIdx = header.indexOfHeader("交易订单号", "交易单号")
-
-        // 没有金额或时间列，说明这不是能解析的账单明细，交给调用方按「空结果」处理
-        if (amountIdx < 0 || timeIdx < 0) return emptyList()
-
-        val result = mutableListOf<LedgerEntry>()
-        for (line in lines.drop(headerIndex + 1)) {
-            // 支付宝在明细列表的首尾都放 ---------------- 分隔行
-            if (line.contains("--------")) continue
-            val cells = parseLine(line, delimiter)
-            if (cells.size <= amountIdx) continue
-
-            val direction = cells.getOrNull(directionIdx).orEmpty().trim()
-            // 花呗还款 / 转账 / 提现 / 信用卡还款 都属于「不计收支」，不是真实消费
-            if (direction.contains("不计收支") || direction.contains("中性")) continue
-            if (!direction.contains("支出") && !direction.contains("收入")) continue
-
-            val status = cells.getOrNull(statusIdx).orEmpty().trim()
-            if (status.contains("还款失败") || status.contains("交易关闭") || status.contains("已关闭")) continue
-
-            val amount = parseAmountSafe(cells.getOrNull(amountIdx).orEmpty()) ?: continue
-
-            val rawTime = cells.getOrNull(timeIdx).orEmpty().trim()
-            val order = cells.getOrNull(orderIdx).orEmpty().trim()
-            var time = normalizeTime(rawTime)
-            if (!isPlausibleTime(time)) {
-                val (orderDate, orderClock) = extractOrderDateTime(order, validFrom, validTo)
-                val clock = Regex("\\d{2}:\\d{2}(?::\\d{2})?").find(rawTime)?.value
-                    ?: clockFromFraction(rawTime)
-                    ?: orderClock
-                time = when {
-                    orderDate != null && clock != null -> "$orderDate $clock"
-                    orderDate != null -> "$orderDate 00:00:00"
-                    else -> LedgerRepository.formatTime()
-                }
+            val naturalEngineBill = NotificationRules.parseImportedRow(line, time.millis, categoryHints)
+            // 表格里的明确金额列是权威来源。备注中的门店编号、订单号、余额不能覆盖它。
+            val amount = if (columns.amountIndex != null) {
+                cells.getOrNull(columns.amountIndex)
+                    ?.let(::parseStrictAmountCell)
+                    ?: return@forEach
+            } else {
+                naturalEngineBill?.amount
+                    ?: parseAmountFromCells(cells, time.cellIndex, nonAmountColumnIndexes)
+                    ?: parseAmountFromLine(amountSearchLine)
+                    ?: return@forEach
             }
+            val engineBill = naturalEngineBill ?: NotificationRules.parseImportedRow(
+                buildEngineText(line, amount, heuristicDirection),
+                time.millis,
+                categoryHints,
+            )
+            val type = explicitDirection
+                ?: engineBill?.type
+                ?: heuristicDirection
+                ?: return@forEach
+            val category = parseCategory(profile, cells, columns, engineBill, line, type)
+            val subCategory = columns.subCategoryIndex
+                ?.let { cells.getOrNull(it) }
+                ?.let(CategoryStore::normalizeSubCategoryName)
+            // 明确备注列是数据库权威内容，只去掉首尾空白并统一换行，不截断、不提取商户名。
+            val explicitNote = columns.noteIndex
+                ?.let { cells.getOrNull(it) }
+                ?.let(::normalizeStoredNote)
+            val note = explicitNote
+                ?: cleanImportNote(profile, cells, line, category, subCategory, type)
+            val source = parseSource(profile, cells)
+            val externalId = parseExternalId(profile, cells)
 
-            val product = cells.getOrNull(productIdx).orEmpty().trim()
-            val counterpart = cells.getOrNull(counterpartIdx).orEmpty().trim()
-            val categoryRaw = cells.getOrNull(categoryIdx).orEmpty().trim()
-
-            val category = alipayCategory(categoryRaw)
-
-            // 备注 = 商品说明 - 交易对方；商品说明为空时退回交易分类
-            val head = product.ifBlank { categoryRaw }.ifBlank { category }
-            val note = if (counterpart.isBlank()) head else "$head - $counterpart"
-
-            // 支付宝账单没有「收/支」以外的方向线索，这里只认这一列
-            val isIncome = direction.contains("收入")
-
-            result.add(
-                LedgerEntry(
-                    id = 0L,
-                    amount = amount,
-                    type = if (isIncome) "income" else "expense",
-                    category = category,
-                    time = time,
-                    note = note.take(120),
-                    source = "支付宝导入",
-                    // 订单号是支付宝账单里唯一稳定的去重键
-                    externalId = if (order.isNotBlank() && order != "/") "ali:$order" else null,
-                ),
+            result += LedgerEntry(
+                id = 0L,
+                amount = amount,
+                type = type,
+                category = category,
+                time = AppDateFormats.format(time.millis, AppDateFormats.dateTimeSeconds),
+                timeMillis = time.millis,
+                note = note,
+                source = source,
+                externalId = externalId,
+                subCategory = subCategory,
             )
         }
         return result
     }
 
-    /** 支付宝「交易分类」→ 本 App 的分类名（与 CategoryStore 的默认项对齐）。 */
-    private fun alipayCategory(raw: String): String {
-        val text = raw.trim()
-        if (text.isEmpty()) return "其他"
+    /** 无预览的直连导入，保留给备份恢复等不需要交互的路径。 */
+    suspend fun import(context: Context, raw: String): Int =
+        LedgerRepository.addImported(context, parse(raw))
+
+    fun export(entries: List<LedgerEntry>): String = buildString {
+        appendLine("id,type,category,subCategory,amount,time,note,source")
+        entries.forEach { entry ->
+            appendLine(
+                listOf(
+                    entry.id,
+                    entry.type,
+                    escapeCsv(entry.category),
+                    escapeCsv(entry.subCategory.orEmpty()),
+                    String.format(Locale.ROOT, "%.2f", entry.amount),
+                    escapeCsv(entry.time),
+                    escapeCsv(entry.note),
+                    escapeCsv(entry.source),
+                ).joinToString(","),
+            )
+        }
+    }
+
+    /** 分别用两种分隔符解析，选择字段结构更稳定的一种。 */
+    private fun detectDelimiter(raw: String): Char {
+        val tabScore = delimiterScore(parseRecords(raw, '\t'))
+        val commaScore = delimiterScore(parseRecords(raw, ','))
+        return if (tabScore > 0 && tabScore >= commaScore) '\t' else ','
+    }
+
+    private fun delimiterScore(records: List<CsvRecord>): Int {
+        val widths = records.map { it.cells.size }
+        if (widths.isEmpty() || widths.all { it <= 1 }) return 0
+        val frequency = widths.groupingBy { it }.eachCount()
+        val modeWidth = frequency.maxWithOrNull(
+            compareBy<Map.Entry<Int, Int>> { it.value }.thenBy { it.key },
+        )?.key ?: 1
+        val modeRows = widths.count { it == modeWidth }
+        val multiColumnRows = widths.count { it > 1 }
+        val inconsistentRows = widths.size - modeRows
+        return modeRows * 10 + multiColumnRows * 2 - inconsistentRows * 3
+    }
+
+    private fun inferTimeColumnIndexes(records: List<CsvRecord>, layout: TableLayout): Set<Int> {
+        if (records.isEmpty()) return emptySet()
+        return records
+            .subList(0, layout.firstDataIndex)
+            .filter { it.cells.size == layout.width }
+            .flatMap { record ->
+                record.cells.mapIndexedNotNull { index, cell ->
+                    index.takeIf { timeColumnHintRegex.containsMatchIn(cell) }
+                }
+            }
+            .toSet()
+    }
+
+    private fun inferColumnSemantics(records: List<CsvRecord>, layout: TableLayout): ColumnSemantics {
+        val header = layout.headerIndex
+            ?.let(records::getOrNull)
+            ?.cells
+            ?: return ColumnSemantics()
+        val time = header.indices.filter { timeColumnHintRegex.containsMatchIn(header[it]) }.toSet()
+        val amount = header.indexOfFirst { amountColumnHintRegex.containsMatchIn(it) }.takeIf { it >= 0 }
+        val subCategory = header.indexOfFirst { subCategoryColumnHintRegex.containsMatchIn(it) }.takeIf { it >= 0 }
+        val category = header.indices.firstOrNull { index ->
+            index != subCategory && categoryColumnHintRegex.containsMatchIn(header[index])
+        }
+        val type = header.indexOfFirst { typeColumnHintRegex.containsMatchIn(it) }.takeIf { it >= 0 }
+        val note = inferNoteColumnIndex(header)
+        return ColumnSemantics(time, amount, category, subCategory, type, note)
+    }
+
+    private fun inferNoteColumnIndex(header: List<String>): Int? {
+        header.indexOfFirst { it.contains("备注") }.takeIf { it >= 0 }?.let { return it }
+        header.indexOfFirst { noteColumnHintRegex.containsMatchIn(it) }.takeIf { it >= 0 }?.let { return it }
+        return null
+    }
+
+    private fun inferNonAmountColumnIndexes(records: List<CsvRecord>, layout: TableLayout): Set<Int> {
+        val header = layout.headerIndex
+            ?.let(records::getOrNull)
+            ?.takeIf { it.cells.size == layout.width }
+            ?: return emptySet()
+        return header.cells.mapIndexedNotNull { index, cell ->
+            index.takeIf { nonAmountColumnHintRegex.containsMatchIn(cell) }
+        }.toSet()
+    }
+
+    private fun inferTableLayout(records: List<CsvRecord>): TableLayout {
+        val dataCandidates = records.mapIndexedNotNull { index, record ->
+            if (looksLikeTransactionRecord(record)) index to record.cells.size else null
+        }
+        val widths = if (dataCandidates.isNotEmpty()) {
+            dataCandidates.map { it.second }
+        } else {
+            records.map { it.cells.size }.filter { it > 1 }
+        }
+        val width = widths.groupingBy { it }.eachCount()
+            .maxWithOrNull(compareBy<Map.Entry<Int, Int>> { it.value }.thenBy { it.key })
+            ?.key ?: 1
+        val headerIndex = records.indices.lastOrNull { index ->
+            val record = records[index]
+            val isHeaderLike = record.cells.size == width &&
+                record.cells.any { timeColumnHintRegex.containsMatchIn(it) } &&
+                record.cells.any { amountColumnHintRegex.containsMatchIn(it) } &&
+                record.cells.none { cell ->
+                    absoluteDateTimeRegex.containsMatchIn(cell) ||
+                        compactDateTimeRegex.containsMatchIn(cell) ||
+                        parseStrictAmountCell(cell) != null
+                }
+            isHeaderLike && records.drop(index + 1).take(3).any(::looksLikeTransactionRecord)
+        } ?: -1
+        val firstDataIndex = when {
+            headerIndex >= 0 -> headerIndex + 1
+            else -> dataCandidates.firstOrNull { it.second == width }?.first ?: records.size
+        }
+        return TableLayout(
+            width = width,
+            headerIndex = headerIndex.takeIf { it >= 0 },
+            firstDataIndex = firstDataIndex,
+        )
+    }
+
+    private fun looksLikeTransactionRecord(record: CsvRecord): Boolean {
+        val cells = record.cells
+        val line = cells.filter(String::isNotBlank).joinToString(" ")
+        val hasAmount = cells.any { parseStrictAmountCell(it) != null } ||
+            parseAmountFromLine(line) != null
+        if (!hasAmount) return false
+        return parseExplicitDirection(cells) != null ||
+            inferDirectionFromLine(line) != null ||
+            cells.any { categoryFromCell(it) != null }
+    }
+
+    /** RFC 4180 风格的记录级解析：支持引号内换行、逗号、Tab 和双引号转义。 */
+    private fun parseRecords(raw: String, delimiter: Char): List<CsvRecord> {
+        val records = mutableListOf<CsvRecord>()
+        val cells = mutableListOf<String>()
+        val current = StringBuilder()
+        var inQuotes = false
+        var atFieldStart = true
+        var afterClosingQuote = false
+        var malformed = false
+        var i = 0
+
+        fun finishCell() {
+            cells += cleanCell(current.toString())
+            current.clear()
+            atFieldStart = true
+            afterClosingQuote = false
+        }
+
+        fun finishRecord() {
+            if (malformed) {
+                cells.clear()
+                current.clear()
+                inQuotes = false
+                atFieldStart = true
+                afterClosingQuote = false
+                malformed = false
+                return
+            }
+            finishCell()
+            if (cells.any { it.isNotBlank() }) records += CsvRecord(cells.toList())
+            cells.clear()
+        }
+
+        while (i < raw.length) {
+            val ch = raw[i]
+            when {
+                ch == '"' && inQuotes && i + 1 < raw.length && raw[i + 1] == '"' -> {
+                    current.append('"')
+                    i++
+                }
+                ch == '"' && inQuotes -> {
+                    inQuotes = false
+                    afterClosingQuote = true
+                }
+                ch == '"' && atFieldStart -> {
+                    inQuotes = true
+                    atFieldStart = false
+                }
+                ch == '"' -> malformed = true
+                ch == delimiter && !inQuotes -> finishCell()
+                (ch == '\r' || ch == '\n') && !inQuotes -> {
+                    finishRecord()
+                    if (ch == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') i++
+                }
+                afterClosingQuote && ch.isWhitespace() -> Unit
+                afterClosingQuote -> {
+                    malformed = true
+                }
+                else -> {
+                    current.append(ch)
+                    if (atFieldStart && !ch.isWhitespace()) atFieldStart = false
+                }
+            }
+            i++
+        }
+        if (inQuotes) malformed = true
+        if (current.isNotEmpty() || cells.isNotEmpty()) finishRecord()
+        return records
+    }
+
+    private fun cleanCell(raw: String): String = raw
+        .trim()
+        .trim('\uFEFF')
+        .trim()
+
+    private fun isRejectedStatus(value: String): Boolean {
+        val status = NotificationRules.normalize(value).trim()
+        return status.length <= 24 && nonTransactionStatusRegex.matches(status)
+    }
+
+    private fun parseRowTime(
+        cells: List<String>,
+        line: String,
+        timeColumnIndexes: Set<Int>,
+    ): TimeEvidence? {
+        // 表头明确指定时间列时，该列是权威来源。备注或摘要中更早出现的日期
+        // 不能因为排在前面就覆盖真实交易时间。
+        timeColumnIndexes.sorted().forEach { index ->
+            cells.getOrNull(index)?.let { value ->
+                absoluteTimeEvidence(value, index)?.let { return it }
+                compactTimeEvidence(value, index)?.let { return it }
+            }
+        }
+
+        // Excel 日期序列号必须同样遵守明确时间列优先，不能让备注里的文本日期抢跑。
+        val serialCandidates = cells.mapIndexedNotNull { index, cell ->
+            val value = cell.trim()
+            if (!excelSerialRegex.matches(value)) return@mapIndexedNotNull null
+            val serial = value.toDoubleOrNull() ?: return@mapIndexedNotNull null
+            if (serial !in 20_000.0..80_000.0) return@mapIndexedNotNull null
+            index to serial
+        }
+        if (serialCandidates.size == 1) {
+            val (index, serial) = serialCandidates.single()
+            if (index in timeColumnIndexes) {
+                val strictAmountIndexes = cells.indices.filter { parseStrictAmountCell(cells[it]) != null }
+                if (strictAmountIndexes == listOf(index)) return null
+                val wholeDays = kotlin.math.floor(serial).toInt()
+                val fraction = serial - wholeDays
+                val base = Calendar.getInstance().apply {
+                    clear()
+                    set(1899, Calendar.DECEMBER, 30, 0, 0, 0)
+                }
+                val millis = base.timeInMillis +
+                    wholeDays * 86_400_000L +
+                    Math.round(fraction * 86_400_000.0)
+                return TimeEvidence(millis, index)
+            }
+        }
+
+        // 表头声明了时间列但该列无法解析时，不得从备注里的日期兜底，
+        // 否则会把订单创建时间等无关日期当成交易时间。
+        if (timeColumnIndexes.isNotEmpty()) return null
+
+        absoluteDateTimeRegex.find(line)?.let { match ->
+            val groups = match.groupValues
+            val millis = epochMillis(
+                year = groups[1].toInt(),
+                month = groups[2].toInt(),
+                day = groups[3].toInt(),
+                hour = groups[4].toIntOrNull() ?: 0,
+                minute = groups[5].toIntOrNull() ?: 0,
+                second = groups[6].toIntOrNull() ?: 0,
+            ) ?: return null
+            val cellIndex = cells.indexOfFirst { absoluteDateTimeRegex.containsMatchIn(it) }
+                .takeIf { it >= 0 }
+            return TimeEvidence(millis, cellIndex)
+        }
+
+        // 一些订单号前 14 位就是 yyyyMMddHHmmss；这里只作为明确日期缺失后的次级来源。
+        compactDateTimeRegex.find(line)?.let { match ->
+            val groups = match.groupValues
+            val millis = epochMillis(
+                year = groups[1].toInt(),
+                month = groups[2].toInt(),
+                day = groups[3].toInt(),
+                hour = groups[4].toIntOrNull() ?: 0,
+                minute = groups[5].toIntOrNull() ?: 0,
+                second = groups[6].toIntOrNull() ?: 0,
+                validCompactYear = true,
+            ) ?: return null
+            val cellIndex = cells.indexOfFirst { compactDateTimeRegex.containsMatchIn(it) }
+                .takeIf { it >= 0 }
+            return TimeEvidence(millis, cellIndex)
+        }
+        return null
+    }
+
+    private fun absoluteTimeEvidence(value: String, cellIndex: Int): TimeEvidence? {
+        val match = absoluteDateTimeRegex.find(value) ?: return null
+        val groups = match.groupValues
+        val millis = epochMillis(
+            year = groups[1].toInt(),
+            month = groups[2].toInt(),
+            day = groups[3].toInt(),
+            hour = groups[4].toIntOrNull() ?: 0,
+            minute = groups[5].toIntOrNull() ?: 0,
+            second = groups[6].toIntOrNull() ?: 0,
+        ) ?: return null
+        return TimeEvidence(millis, cellIndex)
+    }
+
+    private fun compactTimeEvidence(value: String, cellIndex: Int): TimeEvidence? {
+        val match = compactDateTimeRegex.find(value) ?: return null
+        val groups = match.groupValues
+        val millis = epochMillis(
+            year = groups[1].toInt(),
+            month = groups[2].toInt(),
+            day = groups[3].toInt(),
+            hour = groups[4].toIntOrNull() ?: 0,
+            minute = groups[5].toIntOrNull() ?: 0,
+            second = groups[6].toIntOrNull() ?: 0,
+            validCompactYear = true,
+        ) ?: return null
+        return TimeEvidence(millis, cellIndex)
+    }
+
+    private fun epochMillis(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int,
+        validCompactYear: Boolean = false,
+    ): Long? {
+        if (validCompactYear && year !in 2020..2030) return null
+        return runCatching {
+            LocalDateTime.of(year, month, day, hour, minute, second)
+                .atZone(ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli()
+        }.getOrNull()
+    }
+
+    private fun parseAmountFromCells(
+        cells: List<String>,
+        excludedCellIndex: Int?,
+        nonAmountColumnIndexes: Set<Int>,
+    ): Double? {
+        val candidates = cells.mapIndexedNotNull { index, raw ->
+            if (index == excludedCellIndex || index in nonAmountColumnIndexes) return@mapIndexedNotNull null
+            val amount = parseStrictAmountCell(raw) ?: return@mapIndexedNotNull null
+            val normalized = NotificationRules.normalize(raw)
+            if (leadingZeroNumberRegex.matches(normalized)) return@mapIndexedNotNull null
+            AmountEvidence(
+                amount = amount,
+                cellIndex = index,
+                hasCurrencyMarker = normalized.contains('¥') || normalized.contains('￥') ||
+                    normalized.contains('元'),
+            )
+        }
+        return candidates
+            .sortedWith(
+                compareByDescending<AmountEvidence> { it.amount }
+                    .thenByDescending { it.hasCurrencyMarker }
+                    .thenBy { it.cellIndex },
+            )
+            .firstOrNull()
+            ?.amount
+    }
+
+    private fun parseStrictAmountCell(raw: String): Double? {
+        val match = amountCellRegex.matchEntire(NotificationRules.normalize(raw).trim()) ?: return null
+        return reasonableAmount(match.groupValues[1])
+    }
+
+    private fun parseAmountFromLine(line: String): Double? {
+        val masked = line
+            .let { absoluteDateTimeRegex.replace(it, " ") }
+            .let { longNumberRegex.replace(it, " ") }
+        return decimalAmountRegex.find(masked)?.groupValues?.getOrNull(1)
+            ?.let(::reasonableAmount)
+    }
+
+    private fun reasonableAmount(raw: String): Double? {
+        val cleaned = NotificationRules.normalize(raw)
+            .replace(",", "")
+            .replace(" ", "")
+            .removePrefix("+")
+        if (cleaned.isBlank() || cleaned.count { it == '.' } > 1) return null
+        val integerPart = cleaned.substringBefore('.').removePrefix("-")
+        if (integerPart.isEmpty() || integerPart.length > MAX_AMOUNT_INTEGER_DIGITS) return null
+        val value = cleaned.toDoubleOrNull() ?: return null
+        if (!value.isFinite()) return null
+        val abs = kotlin.math.abs(value)
+        return abs.takeIf { it > 0.0 && it <= MAX_REASONABLE_AMOUNT }
+    }
+
+    private fun parseTypeColumnValue(raw: String): String? = when (
+        NotificationRules.normalize(raw).trim().lowercase(Locale.ROOT)
+    ) {
+        "收入", "income" -> "income"
+        "支出", "expense" -> "expense"
+        "其他", "不计收支", "中性", "other" -> "other"
+        else -> null
+    }
+
+    private fun parseExplicitDirection(cells: List<String>): String? {
+        if (cells.any { it.contains("不计收支") || it.contains("中性") }) return null
+        val explicitDirections = cells.mapNotNull { cell ->
+            when (NotificationRules.normalize(cell).trim().lowercase(Locale.ROOT)) {
+                "收入", "income" -> "income"
+                "支出", "expense" -> "expense"
+                else -> null
+            }
+        }.distinct()
+        if (explicitDirections.size == 1) return explicitDirections.single()
+        return null
+    }
+
+    private fun inferDirectionFromLine(line: String): String? {
+        return when {
+            line.contains("向您支付") || line.contains("到账") || line.contains("收入") -> "income"
+            line.contains("退款") || line.contains("返现") -> "income"
+            line.contains("提现") || line.contains("还款") || line.contains("充值") -> "other"
+            line.contains("入账") || line.contains("收款") -> "income"
+            line.contains("支出") || line.contains("消费") || line.contains("扣款") ||
+                line.contains("付款") || line.contains("支付") -> "expense"
+            else -> null
+        }
+    }
+
+    private fun buildEngineText(line: String, amount: Double?, direction: String?): String =
+        buildString {
+            append(line)
+            if (direction != null) {
+                append(' ')
+                append(
+                    when (direction) {
+                        "income" -> "收入"
+                        "other" -> "还款"
+                        else -> "支出"
+                    },
+                )
+            }
+            if (amount != null) {
+                append(" 交易金额 ")
+                append(String.format(Locale.ROOT, "%.2f", amount))
+                append(" 元")
+            }
+        }
+
+    private fun parseCategory(
+        profile: ImportProfile,
+        cells: List<String>,
+        columns: ColumnSemantics,
+        engineBill: NotifyBill?,
+        line: String,
+        type: String,
+    ): String {
+        val allowed = categoriesFor(type)
+        columns.categoryIndex
+            ?.let { cells.getOrNull(it) }
+            ?.let(::categoryFromCell)
+            ?.takeIf { candidate -> candidate in allowed || candidate in CategoryStore.primaryCategories }
+            ?.let { return it }
+        profileCategoryHint(profile, cells)
+            ?.takeIf { it in allowed }
+            ?.let { return it }
+        cells.asSequence()
+            .filter { it.length <= 24 }
+            .mapNotNull(::categoryFromCell)
+            .firstOrNull { it in allowed }
+            ?.let { return it }
+
+        engineBill?.category?.takeIf { it in allowed }?.let { return it }
+        return detectCategory(line).takeIf { it in allowed }
+            ?: allowed.firstOrNull { it == "其他" }
+            ?: allowed.first()
+    }
+
+    private fun profileCategoryHint(profile: ImportProfile, cells: List<String>): String? {
+        if (profile != ImportProfile.WECHAT) return null
+        return cells.firstNotNullOfOrNull { cell ->
+            when {
+                cell.contains("商户消费") || cell.contains("扫二维码") || cell.contains("二维码") -> "消费"
+                cell.contains("转账") || cell.contains("群收款") -> "转账"
+                cell.contains("红包") -> "红包"
+                cell.contains("退款") -> "退款"
+                else -> null
+            }
+        }
+    }
+
+    private fun categoriesFor(type: String): List<String> = when (type) {
+        "income" -> CategoryStore.income
+        "other" -> CategoryStore.other
+        else -> CategoryStore.expense
+    }
+
+    private fun categoryFromCell(raw: String): String? {
+        val text = NotificationRules.normalize(raw).trim()
+        if (text.isEmpty()) return null
+        CategoryStore.primaryCategories.firstOrNull { it == text }?.let { return it }
         return when {
             text.contains("餐饮") || text.contains("美食") || text.contains("外卖") -> "餐饮"
             text.contains("交通") || text.contains("出行") || text.contains("打车") -> "交通"
@@ -331,174 +762,16 @@ object CsvImporter {
             text.contains("亲子") || text.contains("母婴") -> "亲子"
             text.contains("还款") || text.contains("信用") -> "还债"
             text.contains("商业服务") || text.contains("服务") -> "消费"
-            else -> "其他"
-        }
-    }
-
-    /**
-     * 支付宝金额清洗：只保留数字、小数点和正负号，并拦掉长串单号。
-     *
-     * 之所以不复用 [parseAmount]：那个版本用 `matcher.find()` 取第一个数字，
-     * 在「交易订单号」被错位读进金额列时会原样返回整串 20 位数字。
-     */
-    private fun parseAmountSafe(raw: String): Double? {
-        if (raw.isBlank()) return null
-        val cleaned = buildString {
-            for (ch in raw) {
-                when {
-                    ch.isDigit() || ch == '.' -> append(ch)
-                    // 千分位、货币符号、全角空格、BOM 一律丢弃
-                    ch == ',' || ch == ' ' || ch == '¥' || ch == '￥' ||
-                        ch == '\u00A0' || ch == '\uFEFF' || ch == '+' -> Unit
-                    ch == '-' && isEmpty() -> append(ch)
-                }
-            }
-        }
-        if (cleaned.isEmpty() || cleaned == "-" || cleaned == ".") return null
-        // 多个小数点说明这压根不是金额
-        if (cleaned.count { it == '.' } > 1) return null
-
-        val integerPart = cleaned.substringBefore('.').trimStart('-')
-        if (integerPart.isEmpty()) return null
-        // 20 位订单号 / 流水号必然超过 9 位整数，直接判为非金额
-        if (integerPart.length > MAX_AMOUNT_INTEGER_DIGITS) return null
-
-        val value = cleaned.toDoubleOrNull() ?: return null
-        if (!value.isFinite()) return null
-        val abs = kotlin.math.abs(value)
-        if (abs <= 0.0 || abs > MAX_REASONABLE_AMOUNT) return null
-        return abs
-    }
-
-    /** 无预览的直连导入，保留给备份恢复等不需要交互的路径。 */
-    suspend fun import(context: Context, raw: String): Int =
-        LedgerRepository.addImported(context, parse(raw))
-
-    fun export(entries: List<LedgerEntry>): String = buildString {
-        appendLine("id,type,category,amount,time,note,source")
-        entries.forEach { e ->
-            appendLine(
-                listOf(
-                    e.id,
-                    e.type,
-                    esca(e.category),
-                    "%.2f".format(e.amount),
-                    esca(e.time),
-                    esca(e.note),
-                    esca(e.source),
-                ).joinToString(","),
-            )
-        }
-    }
-
-    private fun detectDelimiter(line: String): Char =
-        if (line.count { it == '\t' } > line.count { it == ',' }) '\t' else ','
-
-    private fun parseAmount(raw: String): Double? {
-        val cleaned = raw.replace("¥", "").replace("￥", "").replace(",", "").trim()
-        return amountRegex.matcher(cleaned).let { if (it.find()) it.group().toDoubleOrNull() else null }
-    }
-
-    private fun normalizeTime(raw: String): String {
-        val value = raw.trim()
-        val serial = value.toDoubleOrNull()
-        if (serial != null && serial in 20000.0..80000.0) {
-            val base = java.util.Calendar.getInstance().apply {
-                set(1899, java.util.Calendar.DECEMBER, 30, 0, 0, 0)
-                set(java.util.Calendar.MILLISECOND, 0)
-            }
-            // 必须用 Long：46345 天 * 86400 秒会超过 Int 上限
-            base.timeInMillis += (serial * 86_400_000.0).toLong()
-            return AppDateFormats.format(base, AppDateFormats.dateTimeSeconds)
-        }
-        return value
-    }
-
-    private fun parseLine(line: String, delimiter: Char): List<String> {
-        val cells = mutableListOf<String>()
-        val current = StringBuilder()
-        var inQuotes = false
-        var i = 0
-        while (i < line.length) {
-            val ch = line[i]
-            when {
-                ch == '"' -> {
-                    if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
-                        current.append('"')
-                        i++
-                    } else {
-                        inQuotes = !inQuotes
-                    }
-                }
-                ch == delimiter && !inQuotes -> {
-                    cells.add(current.toString().trim())
-                    current.clear()
-                }
-                else -> current.append(ch)
-            }
-            i++
-        }
-        cells.add(current.toString().trim())
-        return cells
-    }
-
-    private fun esca(value: String): String = "\"${value.replace("\"", "\"\"")}\""
-
-    private fun isPlausibleTime(raw: String): Boolean {
-        val cal = LedgerRepository.parseTime(raw) ?: return false
-        val year = cal.get(java.util.Calendar.YEAR)
-        return year in 2000..2100
-    }
-
-    private fun parseFileRange(raw: String): Pair<String?, String?> {
-        val from = Regex("起始时间：\\[(\\d{4}-\\d{2}-\\d{2})").find(raw)?.groupValues?.get(1)
-        val to = Regex("终止时间：\\[(\\d{4}-\\d{2}-\\d{2})").find(raw)?.groupValues?.get(1)
-        return from to to
-    }
-
-    private fun extractOrderDateTime(order: String, from: String?, to: String?): Pair<String?, String?> {
-        val matches = Regex("(20\\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])(\\d{2})(\\d{2})(\\d{2})")
-            .findAll(order)
-        val candidates = matches.map { m ->
-            val date = "${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}"
-            val clock = "${m.groupValues[4]}:${m.groupValues[5]}:${m.groupValues[6]}"
-            date to clock
-        }.toList()
-        val inRange = candidates.firstOrNull { (date, _) ->
-            (from == null || date >= from) && (to == null || date <= to)
-        }
-        if (inRange != null) return inRange
-        // 没有文件范围时，接受 2020-2030 的日期，避免再次出现 206x/207x
-        return candidates.firstOrNull { (date, _) ->
-            date >= "2020-01-01" && date <= "2030-12-31"
-        } ?: (null to null)
-    }
-
-    private fun clockFromFraction(raw: String): String? {
-        val value = raw.toDoubleOrNull() ?: return null
-        if (value !in 0.0..1.0) return null
-        val total = Math.round(value * 86400).toInt()
-        val h = total / 3600
-        val m = (total % 3600) / 60
-        val sec = total % 60
-        return "%02d:%02d:%02d".format(h, m, sec)
-    }
-
-    private fun wechatCategory(tradeType: String, counterpart: String, product: String, remark: String): String {
-        val text = "$tradeType $counterpart $product $remark"
-        return when {
-            tradeType.contains("商户消费") || tradeType.contains("扫二维码") || tradeType.contains("二维码") -> "消费"
-            tradeType.contains("转账") || tradeType.contains("群收款") -> "转账"
-            tradeType.contains("红包") -> "红包"
-            tradeType.contains("退款") -> "退款"
-            else -> detectCategory(text)
+            else -> null
         }
     }
 
     private fun detectCategory(line: String): String = when {
         line.contains("餐饮") || line.contains("饭") || line.contains("餐") || line.contains("外卖") -> "餐饮"
-        line.contains("交通") || line.contains("地铁") || line.contains("公交") || line.contains("打车") || line.contains("加油") -> "交通"
-        line.contains("购物") || line.contains("超市") || line.contains("淘宝") || line.contains("京东") -> "购物"
+        line.contains("交通") || line.contains("地铁") || line.contains("公交") ||
+            line.contains("打车") || line.contains("加油") -> "交通"
+        line.contains("购物") || line.contains("超市") || line.contains("淘宝") ||
+            line.contains("京东") -> "购物"
         line.contains("红包") -> "红包"
         line.contains("转账") -> "转账"
         line.contains("工资") || line.contains("薪资") -> "薪资"
@@ -507,4 +780,161 @@ object CsvImporter {
         line.contains("消费") -> "消费"
         else -> "其他"
     }
+
+    private fun cleanImportNote(
+        profile: ImportProfile,
+        cells: List<String>,
+        line: String,
+        category: String,
+        subCategory: String?,
+        type: String,
+    ): String {
+        extractMerchant(line)?.let { return it }
+
+        val narrative = cells.asSequence()
+            .map(::sanitizeMerchant)
+            .filterNotNull()
+            .filter { candidate ->
+                candidate != category &&
+                    candidate != subCategory &&
+                    candidate !in typeWords(type) &&
+                    !paymentMethodRegex.matches(candidate) &&
+                    !nonNoteTokenRegex.matches(candidate) &&
+                    !successfulStatusRegex.containsMatchIn(candidate) &&
+                    !isSourceLabel(candidate)
+            }
+            .distinct()
+            .toList()
+        if (narrative.isEmpty()) return category
+
+        val joined = if (profile == ImportProfile.WECHAT) {
+            narrative.take(2).joinToString(" · ")
+        } else {
+            narrative.takeLast(2).asReversed().joinToString(" - ")
+        }
+        return normalizeStoredNote(joined).orEmpty().ifBlank { category }
+    }
+
+    private fun normalizeStoredNote(raw: String): String? = raw
+        .replace("\r\n", "\n")
+        .replace('\r', '\n')
+        .trim()
+        .takeIf { it.isNotBlank() }
+
+    private fun extractMerchant(line: String): String? {
+        val bracketMerchant = bracketTextRegex.findAll(line)
+            .map { sanitizeMerchant(it.groupValues[1]) }
+            .filterNotNull()
+            .maxByOrNull { it.length }
+        if (bracketMerchant != null) return bracketMerchant
+
+        merchantLabelRegex.find(line)?.groupValues?.getOrNull(1)
+            ?.let(::sanitizeMerchant)
+            ?.let { return it }
+        merchantAfterFlowRegex.find(line)?.groupValues?.getOrNull(1)
+            ?.let(::sanitizeMerchant)
+            ?.let { return it }
+        return null
+    }
+
+    private fun sanitizeMerchant(raw: String): String? {
+        val normalized = NotificationRules.normalize(raw)
+        val looksLikeBankNarrative = bankEnvelopeRegex.containsMatchIn(normalized) ||
+            accountRegex.containsMatchIn(normalized) ||
+            transactionNoiseRegex.containsMatchIn(normalized)
+        var value = normalized
+            .replace('"', ' ')
+            .replace('“', ' ')
+            .replace('”', ' ')
+            .replace(noteControlRegex, " ")
+            .replace(repeatedSpaceRegex, " ")
+            .trim()
+            .replace(paymentRailPrefixRegex, "")
+            .replace(bankEnvelopeRegex, "")
+            .replace(accountRegex, "")
+            .replace(dateNoiseRegex, " ")
+            .replace(amountNoiseRegex, " ")
+            .replace(transactionNoiseRegex, " ")
+            .replace(bankBalanceNoiseRegex, " ")
+            .replace(leadingPunctuationSpaceRegex, ",")
+            .replace(commaSpacingRegex, ", ")
+            .replace(repeatedSpaceRegex, " ")
+            .trim(' ', '，', ',', '。', '.', '；', ';', '：', ':', '-', '—')
+
+        if (value.length < 2) return null
+        if (looksLikeBankNarrative &&
+            (value.length > 24 || value.contains("银行") || value.contains("账户"))
+        ) {
+            return null
+        }
+        if (isSourceLabel(value) || paymentMethodRegex.matches(value)) return null
+        if (technicalIdentifierRegex.matches(value)) return null
+        if (value.all { !it.isLetter() }) return null
+        return value.takeIf { it.length >= 2 }
+    }
+
+    private fun typeWords(type: String): Set<String> = when (type) {
+        "income" -> setOf("收入", "入账", "收款")
+        "other" -> setOf("其他", "不计收支", "中性")
+        else -> setOf("支出", "消费")
+    }
+
+    private fun isSourceLabel(value: String): Boolean =
+        value.length <= 24 &&
+            sourceHintRegex.containsMatchIn(value) &&
+            (value.contains("通知") || value.contains("短信") || value.contains("来源") ||
+                value.contains("导入") || value.equals("微信", ignoreCase = true) ||
+                value.equals("支付宝", ignoreCase = true) || value.equals("银行", ignoreCase = true))
+
+    private fun parseSource(
+        profile: ImportProfile,
+        cells: List<String>,
+    ): String {
+        when (profile) {
+            ImportProfile.ALIPAY -> return "支付宝导入"
+            ImportProfile.WECHAT -> return "微信导入"
+            ImportProfile.GENERIC -> Unit
+        }
+        val sourceCell = cells.firstOrNull(::isSourceLabel)
+        return truncate(
+            sourceCell
+                ?.replace('"', ' ')
+                ?.replace(fieldDelimiterRegex, " ")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: "CSV 导入",
+            MAX_SOURCE_LENGTH,
+        )
+    }
+
+    private fun parseExternalId(profile: ImportProfile, cells: List<String>): String? {
+        return when (profile) {
+            ImportProfile.GENERIC -> null
+            ImportProfile.WECHAT -> cells.asSequence()
+                .map(String::trim)
+                .firstOrNull(wechatExternalIdRegex::matches)
+                ?.let { "wx:${it.take(48)}" }
+            ImportProfile.ALIPAY -> cells.asSequence()
+                .map(String::trim)
+                .filter(alipayOrderIdRegex::matches)
+                .distinct()
+                .toList()
+                .singleOrNull()
+                ?.let { "ali:${it.take(48)}" }
+        }
+    }
+
+    private fun detectProfile(raw: String): ImportProfile {
+        val title = raw.lineSequence().map(String::trim).firstOrNull(String::isNotBlank).orEmpty()
+        return when {
+            title.contains("支付宝") -> ImportProfile.ALIPAY
+            title.contains("微信支付账单") || title.contains("微信账单") -> ImportProfile.WECHAT
+            else -> ImportProfile.GENERIC
+        }
+    }
+
+    private fun truncate(value: String, max: Int): String =
+        if (value.length <= max) value else value.take(max - 1).trimEnd() + "…"
+
+    private fun escapeCsv(value: String): String = "\"${value.replace("\"", "\"\"")}\""
 }

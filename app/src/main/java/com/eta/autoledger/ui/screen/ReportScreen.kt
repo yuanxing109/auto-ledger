@@ -10,6 +10,7 @@ import com.eta.autoledger.ui.components.OilCard
 import com.eta.autoledger.ui.components.OilIconBadge
 import com.eta.autoledger.ui.components.OilButton
 import com.eta.autoledger.ui.components.OilText
+import com.eta.autoledger.ui.components.OilTabBar
 import com.eta.autoledger.ui.theme.OilPalette
 import com.eta.autoledger.ui.theme.OilTheme
 import com.eta.autoledger.ui.theme.oilPageSurface
@@ -41,7 +42,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,10 +51,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,7 +100,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -120,9 +121,10 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.cos
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.math.roundToInt
-import kotlin.math.sin
 private val CurrentColors get() = OilPalette.of(OilTheme.dark)
 private val TextPrimary: Color get() = CurrentColors.ink
 private val TextSecondary: Color get() = CurrentColors.inkMuted
@@ -139,6 +141,7 @@ private val TrackGray: Color get() = CurrentColors.divider
  *
  * 用 data class 是为了拿结构相等：每帧新建实例也不会被误判成状态变化。
  */
+@Immutable
 private data class ReportFrame(
     val tab: Int,
     val offset: Int,
@@ -154,6 +157,7 @@ private data class ReportFrame(
  * 光看 aggregate 分不清这份数字属于哪个周期。把 key 一起存下来，
  * 渲染时就不会出现「标题已是年报、数字还是月报」。
  */
+@Immutable
 private data class LoadedReport(
     val tab: Int,
     val offset: Int,
@@ -170,10 +174,57 @@ private const val QUERY_DEBOUNCE_MS = 120L
 private const val MAX_SHARE_DIMENSION = 8_192
 private const val MAX_SHARE_PIXELS = 20_000_000L
 
-private data class TrendPoint(val label: String, val value: Double)
+@Immutable
+private data class TrendPoint(
+    val label: String,
+    val value: Double,
+    val bucketKey: String? = null,
+)
+
+/** 横轴最多显示约 6 个非重叠标签，按数据点间隔抽样。 */
+private fun visibleChartLabelIndices(count: Int, maxLabels: Int = 6): List<Int> {
+    if (count <= maxLabels) return List(count) { it }
+    val divisor = (maxLabels - 1).coerceAtLeast(1)
+    val step = ((count - 1 + divisor - 1) / divisor).coerceAtLeast(1)
+    return (0 until count step step).toList()
+}
+
+/** 把柱状图的 SQLite bucket 转换成本地时间范围，供环比分类联动。 */
+internal fun barBucketRange(tab: Int, key: String?): Pair<Long, Long>? {
+    if (key.isNullOrBlank()) return null
+    val parts = key.split('-', limit = 2)
+    val year = parts.firstOrNull()?.toIntOrNull() ?: return null
+    val startDate: LocalDate
+    val endDate: LocalDate
+    when (tab) {
+        0 -> {
+            val week = parts.getOrNull(1)?.toIntOrNull() ?: return null
+            val jan1 = LocalDate.of(year, 1, 1)
+            var firstMonday = jan1
+            while (firstMonday.dayOfWeek != DayOfWeek.MONDAY) {
+                firstMonday = firstMonday.plusDays(1)
+            }
+            startDate = if (week == 0) jan1 else firstMonday.plusWeeks((week - 1).toLong())
+            endDate = if (week == 0) firstMonday else startDate.plusWeeks(1)
+        }
+        1 -> {
+            val month = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..12 } ?: return null
+            startDate = LocalDate.of(year, month, 1)
+            endDate = startDate.plusMonths(1)
+        }
+        else -> {
+            startDate = LocalDate.of(year, 1, 1)
+            endDate = startDate.plusYears(1)
+        }
+    }
+    val zone = ZoneId.systemDefault()
+    return startDate.atStartOfDay(zone).toInstant().toEpochMilli() to
+        endDate.atStartOfDay(zone).toInstant().toEpochMilli()
+}
 
 private val DonutPalette: List<Color> get() = CurrentColors.charts
 
+@Immutable
 private data class CategorySlice(
     val name: String,
     val displayName: String = name,
@@ -188,11 +239,13 @@ private data class CategorySlice(
         get() = subCategories.any { !it.name.isNullOrBlank() }
 }
 
+@Immutable
 private data class CategorySource(
     val aggregate: CategoryAgg,
     val subCategories: List<SubCategoryShare>,
 )
 
+@Immutable
 private data class ReportData(
     val periodLabel: String,
     val periodName: String,
@@ -204,6 +257,14 @@ private data class ReportData(
     val trend: List<TrendPoint>,
     val bars: List<TrendPoint>,
     val categories: List<CategorySlice>,
+)
+
+@Immutable
+private data class LinkedBreakdownSnapshot(
+    val startMillis: Long,
+    val endMillis: Long,
+    val income: Boolean,
+    val breakdowns: List<CategoryBreakdown>,
 )
 
 private enum class ReportShareMode {
@@ -225,12 +286,15 @@ internal fun ReportAggregate.hasShareableChartData(): Boolean =
 fun ReportScreen(
     modifier: Modifier = Modifier,
     tab: Int = 1,
+    onTab: (Int) -> Unit = {},
     shareRequests: Flow<Unit> = emptyFlow(),
 ) {
     var offset by rememberSaveable { mutableIntStateOf(0) }
     var income by rememberSaveable { mutableStateOf(false) }
     var subCategory by rememberSaveable { mutableStateOf(false) }
     var detailSlice by remember { mutableStateOf<CategorySlice?>(null) }
+    var detailRange by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var linkedBarPoint by remember { mutableStateOf<TrendPoint?>(null) }
     // 常驻组合、只切 show：外面用 detailSlice?.let { } 包起来的话，一关闭组件就被移出组合，
     // OilDialog 接管的退场动画播不出来。留一份最后一次的切片给退场帧渲染。
     var lastDetailSlice by remember { mutableStateOf<CategorySlice?>(null) }
@@ -241,6 +305,37 @@ fun ReportScreen(
     // 报表口径跟随「预算起始日」：起始日非 1 时，「本月」= 起始日 ~ 次月前一日。
     // 折线、柱状、分类环图、明细列表全部走同一个 range，保证四张图数据范围一致。
     val startDay = AppPrefs.get(context).budgetStartDay
+    val currentRange = remember(tab, offset, startDay) {
+        ReportRepository.periodRange(tab, offset, startDay)
+    }
+    val linkedRange = remember(tab, linkedBarPoint?.bucketKey) {
+        barBucketRange(tab, linkedBarPoint?.bucketKey)
+    }
+    val linkedBreakdownState by produceState<LinkedBreakdownSnapshot?>(
+        initialValue = null,
+        key1 = linkedRange,
+        key2 = income,
+    ) {
+        value = null
+        val range = linkedRange ?: return@produceState
+        ReportRepository.observeCategoryBreakdowns(
+            context = context,
+            startMillis = range.first,
+            endMillis = range.second,
+            income = income,
+        ).collect { breakdowns ->
+            value = LinkedBreakdownSnapshot(
+                startMillis = range.first,
+                endMillis = range.second,
+                income = income,
+                breakdowns = breakdowns,
+            )
+        }
+    }
+    LaunchedEffect(tab, offset, income) {
+        linkedBarPoint = null
+        detailRange = null
+    }
 
     // null 表示「还没拿到第一份数据」。保留上一份直到新查询回来，
     // 这样切周期时数字不会先掉到 0 再跳回来。
@@ -372,6 +467,22 @@ fun ReportScreen(
                 return@AnimatedContent
             }
             val frameData = snapshot.data
+            val linkedSnapshot = linkedBreakdownState?.takeIf { linked ->
+                linked.startMillis == linkedRange?.first &&
+                    linked.endMillis == linkedRange.second &&
+                    linked.income == income
+            }
+            val linkedCategories = linkedBarPoint?.let { point ->
+                linkedSnapshot?.let { linked ->
+                    val breakdowns = linked.breakdowns
+                    categorySlicesFromBreakdowns(breakdowns, subCategory)
+                }
+            }
+            val compositionData = if (linkedCategories != null) {
+                frameData.copy(categories = linkedCategories)
+            } else {
+                frameData
+            }
             // 淡出帧用自己的 tab/income 渲染，否则「月报」淡出时标题已变成「年报」，
             // 画面自相矛盾。交互回调仍改外层 state，触发下一次查询。
             Column(
@@ -379,9 +490,26 @@ fun ReportScreen(
                     .fillMaxSize()
                     .verticalScroll(reportScroll)
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 82.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OilTabBar(
+                        labels = listOf("周报", "月报", "年报"),
+                        selectedIndex = snapshot.tab,
+                        onSelected = onTab,
+                        modifier = Modifier.padding(horizontal = 0.dp),
+                    )
+                    if (!reportCaptureActive) {
+                        PeriodRow(
+                            periodLabel = frameData.periodLabel,
+                            income = snapshot.income,
+                            onPrev = { offset += 1 },
+                            onNext = { if (offset > 0) offset -= 1 },
+                            onMode = { income = it },
+                        )
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -398,21 +526,13 @@ fun ReportScreen(
                                 Modifier
                             },
                         ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (reportCaptureActive) {
                         ShareReportHeader(
                             data = frameData,
                             income = snapshot.income,
                             title = "收支报表",
-                        )
-                    } else {
-                        PeriodRow(
-                            periodLabel = frameData.periodLabel,
-                            income = snapshot.income,
-                            onPrev = { offset += 1 },
-                            onNext = { if (offset > 0) offset -= 1 },
-                            onMode = { income = it },
                         )
                     }
 
@@ -434,7 +554,7 @@ fun ReportScreen(
                                     Modifier
                                 },
                             ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (chartsCaptureActive) {
                             ShareReportHeader(
@@ -447,7 +567,15 @@ fun ReportScreen(
                             TrendEmptyCard()
                         } else {
                             LineCard(data = frameData, income = snapshot.income)
-                            BarCard(data = frameData, income = snapshot.income)
+                            BarCard(
+                                data = frameData,
+                                income = snapshot.income,
+                                selectedBucketKey = linkedBarPoint?.bucketKey,
+                                onBarSelected = { point ->
+                                    linkedBarPoint = point
+                                    detailRange = null
+                                },
+                            )
                         }
                         if (chartsCaptureActive) ShareWatermark()
                     }
@@ -456,29 +584,33 @@ fun ReportScreen(
                         ShareDonutCard(data = frameData, income = snapshot.income)
                     } else {
                         DonutCard(
-                            data = frameData,
+                            data = compositionData,
                             income = snapshot.income,
                             subCategory = subCategory,
                             onSubCategory = { subCategory = it },
-                            onOpenSlice = { detailSlice = it },
+                            selectionLabel = if (linkedCategories != null) linkedBarPoint?.label else null,
+                            detailsEnabled = linkedBarPoint == null || linkedSnapshot != null,
+                            onOpenSlice = {
+                                detailRange = linkedRange ?: currentRange
+                                detailSlice = it
+                            },
                         )
                     }
 
                     if (reportCaptureActive) ShareWatermark()
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
 
-    val range = remember(tab, offset, startDay) { ReportRepository.periodRange(tab, offset, startDay) }
     lastDetailSlice?.let { slice ->
         CategoryDetailDialog(
             show = detailSlice != null,
             slice = slice,
-            startMillis = range.first,
-            endMillis = range.second,
+            startMillis = (detailRange ?: currentRange).first,
+            endMillis = (detailRange ?: currentRange).second,
             onDismiss = { detailSlice = null },
         )
     }
@@ -687,7 +819,7 @@ private fun PeriodRow(
         CircleArrow(onClick = onPrev, forward = false)
         OilText(
             text = periodLabel,
-            style = OilTheme.typography.body.copy(
+            style = OilTheme.typography.bodyStrong.copy(
                 color = TextPrimary,
                 textAlign = TextAlign.Center,
             ),
@@ -705,7 +837,7 @@ private fun CircleArrow(onClick: () -> Unit, forward: Boolean) {
         icon = if (forward) OilIcons.ChevronForward else OilIcons.ChevronBackward,
         contentDescription = if (forward) "下一周期" else "上一周期",
         onClick = onClick,
-        size = 48.dp,
+        size = 34.dp,
     )
 }
 
@@ -725,7 +857,7 @@ private fun ModePill(income: Boolean, onMode: (Boolean) -> Unit) {
                     .clip(RoundedCornerShape(50))
                     .background(if (selected) AccentBlue else Color.Transparent)
                     .clickable { onMode(isIncome) }
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
             ) {
                 OilText(
                     text = label,
@@ -757,7 +889,7 @@ private fun Sparkle() {
 @Composable
 private fun SummaryCard(data: ReportData, tab: Int, income: Boolean) {
     ReportCard {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(10.dp)) {
             val amountColor = if (income) CurrentColors.income else CurrentColors.expense
             Row {
                 SummaryCell(
@@ -773,7 +905,7 @@ private fun SummaryCard(data: ReportData, tab: Int, income: Boolean) {
                     modifier = Modifier.weight(1f),
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(6.dp))
             Row {
                 SummaryCell(
                     label = "${data.compareLabel}${if (income) "收入" else "支出"}（元）",
@@ -805,15 +937,15 @@ private fun SummaryCell(
 ) {
     Column(modifier = modifier) {
         OilText(text = label, style = OilTheme.typography.caption, color = TextSecondary)
-        Spacer(Modifier.height(4.dp))
-        OilText(text = value, style = OilTheme.typography.amount, color = valueColor)
+        Spacer(Modifier.height(2.dp))
+        OilText(text = value, style = OilTheme.typography.listAmount, color = valueColor)
     }
 }
 
 @Composable
 private fun TrendEmptyCard() {
     ReportCard {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Sparkle()
                 Spacer(Modifier.width(8.dp))
@@ -831,7 +963,7 @@ private fun TrendEmptyCard() {
 @Composable
 private fun LineCard(data: ReportData, income: Boolean) {
     ReportCard {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Sparkle()
                 Spacer(Modifier.width(8.dp))
@@ -840,7 +972,7 @@ private fun LineCard(data: ReportData, income: Boolean) {
                     style = OilTheme.typography.body.copy(color = TextPrimary),
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(5.dp))
             if (data.trend.isEmpty()) {
                 ChartEmptyState("当前周期还没有趋势数据")
             } else {
@@ -857,7 +989,7 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
     val padRight = with(density) { 8.dp.toPx() }
     val padTop = with(density) { 12.dp.toPx() }
     val padBottom = with(density) { 8.dp.toPx() }
-    val chartHeight = 176.dp
+    val chartHeight = 138.dp
     var chartSize by remember { mutableStateOf(IntSize.Zero) }
     var selected by remember(points) { mutableStateOf<Int?>(null) }
     val textMeasurer = rememberTextMeasurer()
@@ -1001,17 +1133,26 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 44.dp, top = 4.dp, end = 8.dp),
-        ) {
-            points.forEach { point ->
-                OilText(
-                    text = point.label,
-                    style = OilTheme.typography.label.copy(
-                        color = TextSecondary,
-                        textAlign = TextAlign.Center,
-                    ),
-                    modifier = Modifier.weight(1f),
+        Canvas(modifier = Modifier.fillMaxWidth().height(20.dp)) {
+            if (points.isEmpty()) return@Canvas
+            val left = 44.dp.toPx()
+            val right = 8.dp.toPx()
+            val plotWidth = size.width - left - right
+            val lastIndex = points.lastIndex
+            visibleChartLabelIndices(points.size).forEach { index ->
+                val centerX = if (lastIndex == 0) left else left + plotWidth * index / lastIndex
+                val layout = textMeasurer.measure(
+                    text = points[index].label,
+                    style = labelStyle,
+                    softWrap = false,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                )
+                val x = (centerX - layout.size.width / 2f)
+                    .coerceIn(0f, (size.width - layout.size.width).coerceAtLeast(0f))
+                drawText(
+                    textLayoutResult = layout,
+                    topLeft = Offset(x, 1.dp.toPx()),
                 )
             }
         }
@@ -1019,9 +1160,14 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
 }
 
 @Composable
-private fun BarCard(data: ReportData, income: Boolean) {
+private fun BarCard(
+    data: ReportData,
+    income: Boolean,
+    selectedBucketKey: String?,
+    onBarSelected: (TrendPoint?) -> Unit,
+) {
     ReportCard {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Sparkle()
                 Spacer(Modifier.width(8.dp))
@@ -1034,14 +1180,24 @@ private fun BarCard(data: ReportData, income: Boolean) {
             if (data.bars.isEmpty()) {
                 ChartEmptyState("当前周期还没有对比数据")
             } else {
-                BarChart(points = data.bars, income = income)
+                BarChart(
+                    points = data.bars,
+                    income = income,
+                    selectedBucketKey = selectedBucketKey,
+                    onSelected = onBarSelected,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun BarChart(points: List<TrendPoint>, income: Boolean) {
+private fun BarChart(
+    points: List<TrendPoint>,
+    income: Boolean,
+    selectedBucketKey: String?,
+    onSelected: (TrendPoint?) -> Unit,
+) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = OilTheme.typography.label.copy(
@@ -1057,11 +1213,15 @@ private fun BarChart(points: List<TrendPoint>, income: Boolean) {
     val gridColor = CurrentColors.line
     val barColor = if (income) CurrentColors.income else CurrentColors.expense
     val padLeftDp = 44.dp
-    val chartHeight = 176.dp
+    val chartHeight = 138.dp
     var chartSize by remember { mutableStateOf(IntSize.Zero) }
-    var selected by remember(points) { mutableStateOf<Int?>(null) }
-    val bubbleWidth = with(density) { 112.dp.toPx() }
-    val bubbleHeight = with(density) { 42.dp.toPx() }
+    val selected = remember(points, selectedBucketKey) {
+        selectedBucketKey
+            ?.let { key -> points.indexOfFirst { it.bucketKey == key } }
+            ?.takeIf { it >= 0 }
+    }
+    val bubbleWidth = with(density) { 126.dp.toPx() }
+    val bubbleHeight = with(density) { 28.dp.toPx() }
 
     fun barIndexAt(x: Float): Int {
         if (points.isEmpty() || chartSize.width == 0) return -1
@@ -1075,7 +1235,9 @@ private fun BarChart(points: List<TrendPoint>, income: Boolean) {
 
     fun applyBarSelection(x: Float) {
         val i = barIndexAt(x)
-        if (i >= 0) selected = i
+        if (i >= 0) {
+            onSelected(points.getOrNull(i))
+        }
     }
 
     Column {
@@ -1135,9 +1297,8 @@ private fun BarChart(points: List<TrendPoint>, income: Boolean) {
                     val barHeight = (point.value / max * (bottom - top)).toFloat()
                     val x = left + index * (slotWidth + gap) + (slotWidth - barWidth) / 2f
                     val isActive = index == activeIndex
-                    val isLast = index == points.lastIndex
                     drawRoundRect(
-                        color = if (isActive || isLast) barColor else CurrentColors.chartMuted,
+                        color = if (isActive) barColor else CurrentColors.chartMuted,
                         topLeft = Offset(x, bottom - barHeight),
                         size = Size(barWidth, barHeight),
                         cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
@@ -1164,21 +1325,17 @@ private fun BarChart(points: List<TrendPoint>, income: Boolean) {
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(left.roundToInt(), topY.roundToInt()) }
-                        .width(112.dp)
+                        .width(126.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(barColor)
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                 ) {
-                    Column {
-                        OilText(
-                            text = "¥ %,.2f".format(points[index].value),
-                            style = bubbleValueStyle,
-                        )
-                        OilText(
-                            text = points[index].label,
-                            style = OilTheme.typography.label.copy(color = CurrentColors.onAccent),
-                        )
-                    }
+                    OilText(
+                        text = "${points[index].label}：¥ %,.2f".format(points[index].value),
+                        style = bubbleValueStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip,
+                    )
                 }
             }
         }
@@ -1205,6 +1362,8 @@ private fun DonutCard(
     data: ReportData,
     income: Boolean,
     subCategory: Boolean,
+    selectionLabel: String?,
+    detailsEnabled: Boolean,
     onSubCategory: (Boolean) -> Unit,
     onOpenSlice: (CategorySlice) -> Unit,
 ) {
@@ -1215,12 +1374,13 @@ private fun DonutCard(
         data.categories.map { it.displayName },
     ) { mutableStateOf<String?>(null) }
     ReportCard {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Sparkle()
                 Spacer(Modifier.width(8.dp))
                 OilText(
-                    text = "${if (income) "收入" else "支出"}分类构成",
+                    text = selectionLabel?.let { "$it${if (income) "收入" else "支出"}分类" }
+                        ?: "${if (income) "收入" else "支出"}分类构成",
                     style = OilTheme.typography.body.copy(color = TextPrimary),
                 )
                 Spacer(Modifier.weight(1f))
@@ -1233,25 +1393,27 @@ private fun DonutCard(
                 )
             } else {
                 DonutChart(slices = data.categories, income = income)
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(5.dp))
                 // 排序移进 remember：原来直接写在组合体里，DonutCard 每次重组（切 Tab、
                 // 点切片、父级任意状态变化）都要重排一遍。categories 引用不变就不重排。
                 val sortedSlices = remember(data.categories) {
                     data.categories.sortedByDescending { it.amount }
                 }
                 sortedSlices.forEachIndexed { index, slice ->
-                    CategoryRow(
-                        rank = index + 1,
-                        slice = slice,
-                        expanded = expandedCategory == slice.name,
-                        motionMillis = expandMillis,
-                        detailEnabled = !subCategory,
-                        onToggle = {
-                            expandedCategory = if (expandedCategory == slice.name) null else slice.name
-                        },
-                        onOpen = { onOpenSlice(slice) },
-                    )
-                    if (index != sortedSlices.lastIndex) Spacer(Modifier.height(12.dp))
+                    key(slice.displayName) {
+                        CategoryRow(
+                            rank = index + 1,
+                            slice = slice,
+                            expanded = expandedCategory == slice.name,
+                            motionMillis = expandMillis,
+                            detailEnabled = detailsEnabled && !subCategory,
+                            onToggle = {
+                                expandedCategory = if (expandedCategory == slice.name) null else slice.name
+                            },
+                            onOpen = { onOpenSlice(slice) },
+                        )
+                        if (index != sortedSlices.lastIndex) Spacer(Modifier.height(8.dp))
+                    }
                 }
             }
         }
@@ -1311,33 +1473,24 @@ private fun SubCategoryPill(subCategory: Boolean, onSelect: (Boolean) -> Unit) {
 @Composable
 private fun DonutChart(slices: List<CategorySlice>, income: Boolean) {
     val textMeasurer = rememberTextMeasurer()
-    val labelStyle = OilTheme.typography.chartLabel.copy(
-        color = CurrentColors.textSecondary,
-    )
-    val centerAmountStyle = OilTheme.typography.amount.copy(color = TextPrimary)
-    val centerLabelStyle =OilTheme.typography.label.copy(color = CurrentColors.textTertiary)
+    val centerAmountStyle = OilTheme.typography.listAmount.copy(color = TextPrimary)
+    val centerLabelStyle = OilTheme.typography.label.copy(color = CurrentColors.textTertiary)
     val total = slices.sumOf { it.amount }
-    Box(modifier = Modifier.fillMaxWidth().height(272.dp)) {
+    Box(modifier = Modifier.fillMaxWidth().height(176.dp)) {
         Canvas(modifier = Modifier.matchParentSize()) {
             if (slices.isEmpty()) return@Canvas
-            val stroke = 26.dp.toPx()
+            val stroke = 22.dp.toPx()
             val center = Offset(size.width / 2, size.height / 2)
-            val labelColumn = 86.dp.toPx()
-            val radius = (size.width / 2 - labelColumn - stroke / 2)
-                .coerceAtMost(size.height / 2 - stroke / 2 - 12.dp.toPx())
-
-            fun xAt(deg: Float, r: Float) = center.x + cos(Math.toRadians(deg.toDouble())).toFloat() * r
-            fun yAt(deg: Float, r: Float) = center.y + sin(Math.toRadians(deg.toDouble())).toFloat() * r
+            val radius = (size.height / 2 - stroke / 2 - 8.dp.toPx())
+                .coerceAtMost(size.width / 2 - stroke / 2 - 8.dp.toPx())
 
             // 归一化到 360°，避免百分比累计误差在闭合处留下缺口
             val totalPercent = slices.sumOf { it.percent.toDouble() }.coerceAtLeast(0.0001)
             val sweeps = FloatArray(slices.size)
-            val mids = FloatArray(slices.size)
             var angle = -90f
             slices.forEachIndexed { i, slice ->
                 val sweep = (slice.percent / totalPercent * 360.0).toFloat()
                 sweeps[i] = sweep
-                mids[i] = angle + sweep / 2
                 angle += sweep
             }
 
@@ -1374,84 +1527,6 @@ private fun DonutChart(slices: List<CategorySlice>, income: Boolean) {
                 ),
             )
 
-            val outerR = radius + stroke / 2
-            val labelHeight = textMeasurer.measure(
-                text = "分类 88.88%",
-                style = labelStyle,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false,
-                maxLines = 1,
-            ).size.height.toFloat()
-            val minGap = labelHeight + 4.dp.toPx()
-            val topLimit = labelHeight / 2f + 6.dp.toPx()
-            val bottomLimit = size.height - labelHeight / 2f - 6.dp.toPx()
-
-            fun resolvePositions(raw: List<Pair<Int, Float>>): List<Pair<Int, Float>> {
-                val sorted = raw.sortedBy { it.second }.toMutableList()
-                for (k in 1 until sorted.size) {
-                    val prev = sorted[k - 1].second + minGap
-                    if (sorted[k].second < prev) sorted[k] = sorted[k].first to prev
-                }
-                var overflow = (sorted.lastOrNull()?.second ?: 0f) - bottomLimit
-                if (overflow > 0f) {
-                    for (k in sorted.indices.reversed()) {
-                        val limit = if (k == sorted.lastIndex) bottomLimit else sorted[k + 1].second - minGap
-                        if (sorted[k].second > limit) sorted[k] = sorted[k].first to limit
-                    }
-                }
-                overflow = topLimit - (sorted.firstOrNull()?.second ?: topLimit)
-                if (overflow > 0f) {
-                    for (k in sorted.indices) sorted[k] = sorted[k].first to (sorted[k].second + overflow)
-                }
-                return sorted
-            }
-
-            val rightRaw = mutableListOf<Pair<Int, Float>>()
-            val leftRaw = mutableListOf<Pair<Int, Float>>()
-            mids.forEachIndexed { i, deg ->
-                val y = (center.y + sin(Math.toRadians(deg.toDouble())).toFloat() * outerR * 0.98f)
-                    .coerceIn(topLimit, bottomLimit)
-                if (cos(Math.toRadians(deg.toDouble())) >= 0) rightRaw += i to y else leftRaw += i to y
-            }
-            val placements = resolvePositions(rightRaw) + resolvePositions(leftRaw)
-
-            placements.forEach { (i, labelY) ->
-                val deg = mids[i]
-                val sign = if (cos(Math.toRadians(deg.toDouble())) >= 0) 1f else -1f
-                val edge = Offset(xAt(deg, outerR), yAt(deg, outerR))
-                val stub = Offset(xAt(deg, outerR + 7.dp.toPx()), yAt(deg, outerR + 7.dp.toPx()))
-                val elbowX = center.x + sign * (outerR + 12.dp.toPx())
-                val kink = Offset(elbowX, labelY)
-                val end = Offset(elbowX + sign * 5.dp.toPx(), labelY)
-                val lineColor = slices[i].color
-                drawLine(lineColor, edge, stub, strokeWidth = 1.dp.toPx())
-                drawLine(lineColor, stub, kink, strokeWidth = 1.dp.toPx())
-                drawLine(lineColor, kink, end, strokeWidth = 1.dp.toPx())
-
-                val percent = sweeps[i] / 3.6f
-                val label = "${slices[i].displayName} %.2f%%".format(percent)
-                val availableWidth = if (sign > 0) {
-                    size.width - end.x - 4.dp.toPx()
-                } else {
-                    end.x - 4.dp.toPx()
-                }
-                val layout = textMeasurer.measure(
-                    text = label,
-                    style = labelStyle,
-                    overflow = TextOverflow.Ellipsis,
-                    softWrap = false,
-                    maxLines = 1,
-                    constraints = Constraints(
-                        maxWidth = availableWidth.coerceAtLeast(24.dp.toPx()).roundToInt(),
-                    ),
-                )
-                val textLeft = if (sign > 0) end.x + 3.dp.toPx()
-                else end.x - layout.size.width - 3.dp.toPx()
-                drawText(
-                    textLayoutResult = layout,
-                    topLeft = Offset(textLeft, labelY - layout.size.height / 2f),
-                )
-            }
         }
     }
 }
@@ -1469,11 +1544,7 @@ private fun CategoryRow(
     val dimens = LocalDimens.current
     val rowShape = RoundedCornerShape(dimens.radiusSmall)
     val interactionSource = remember { MutableInteractionSource() }
-    val arrowRotation by animateFloatAsState(
-        targetValue = if (slice.hasSubCategories && expanded) 90f else 0f,
-        animationSpec = tween(motionMillis),
-        label = "report-category-chevron",
-    )
+    val arrowRotation = if (slice.hasSubCategories && expanded) 90f else 0f
     val actionLabel = when {
         slice.hasSubCategories && expanded -> "收起${slice.name}子分类"
         slice.hasSubCategories -> "展开${slice.name}子分类"
@@ -1481,6 +1552,9 @@ private fun CategoryRow(
     }
     val sortedSubCategories = remember(slice.subCategories) {
         slice.subCategories.sortedByDescending { it.total }
+    }
+    val summaryText = remember(slice.percent, slice.amount) {
+        "%.2f%% · ¥ %,.2f".format(slice.percent, slice.amount)
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1532,7 +1606,7 @@ private fun CategoryRow(
                     )
                     Spacer(Modifier.weight(1f))
                     OilText(
-                        text = "%.2f%% · ¥ %,.2f".format(slice.percent, slice.amount),
+                        text = summaryText,
                         style = OilTheme.typography.label.copy(
                             color = TextPrimary,
                             fontFamily = FontFamily.Monospace,
@@ -1608,6 +1682,9 @@ private fun CategoryRow(
 @Composable
 private fun SubCategoryRow(share: SubCategoryShare) {
     val dimens = LocalDimens.current
+    val amountText = remember(share.percent, share.total, share.count) {
+        "%.2f%% · ¥ %,.2f · %d笔".format(share.percent, share.total, share.count)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1622,7 +1699,7 @@ private fun SubCategoryRow(share: SubCategoryShare) {
             modifier = Modifier.weight(1f),
         )
         OilText(
-            text = "%.2f%% · ¥ %,.2f · %d笔".format(share.percent, share.total, share.count),
+            text = amountText,
             style = OilTheme.typography.label.copy(
                 color = TextSecondary,
                 fontFamily = FontFamily.Monospace,
@@ -1661,7 +1738,7 @@ private fun toReportData(
             1 -> bucket.bucket.substringAfter("-").toIntOrNull()?.let { "${it}月" } ?: bucket.bucket
             else -> bucket.bucket
         }
-        TrendPoint(label, bucket.total)
+        TrendPoint(label, bucket.total, bucketKey = bucket.bucket)
     }
     val categories = if (subCategory) {
         toSubCategorySlices(aggregate)
@@ -1680,6 +1757,22 @@ private fun toReportData(
         bars = bars,
         categories = categories,
     )
+}
+
+private fun categorySlicesFromBreakdowns(
+    breakdowns: List<CategoryBreakdown>,
+    subCategory: Boolean,
+): List<CategorySlice> {
+    val aggregate = ReportAggregate(
+        total = breakdowns.sumOf { it.total },
+        categories = breakdowns.map { CategoryAgg(it.name, it.total, it.count) },
+        categoryBreakdowns = breakdowns,
+    )
+    return if (subCategory) {
+        toSubCategorySlices(aggregate)
+    } else {
+        toMainCategorySlices(aggregate)
+    }
 }
 
 /** 主分类模式保留 Top6 + 其他逻辑，同时把子分类挂到对应主分类。 */
@@ -1860,7 +1953,12 @@ private fun CategoryDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val entries by produceState<List<LedgerEntry>>(initialValue = emptyList(), slice.name, startMillis) {
+    val entries by produceState<List<LedgerEntry>>(
+        initialValue = emptyList(),
+        slice.name,
+        startMillis,
+        endMillis,
+    ) {
         LedgerRepository.search(
             context,
             minAmount = 0.0,
@@ -1895,19 +1993,23 @@ private fun CategoryDetailDialog(
                 )
             } else {
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = PaddingValues(bottom = 4.dp),
                 ) {
                     // key 必须用账单主键：用下标做 key 时，列表复用会把旧行的
                     // remember 状态（滚动位置、动画进度）套到另一条账目上，
                     // 表现为"滚一下就串数据"。entries 里同一 id 唯一（Room 主键）。
-                    items(entries.size, key = { entries[it].id }) { i ->
+                    items(
+                        count = entries.size,
+                        key = { entries[it].id },
+                        contentType = { "detail" },
+                    ) { i ->
                         DetailEntryRow(entries[i])
                     }
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(10.dp))
         OilButton(
             text = "关闭",
             onClick = onDismiss,
@@ -1922,16 +2024,34 @@ private fun DetailEntryRow(entry: LedgerEntry) {
     val title = remember(entry.note, entry.category) {
         formatLedgerEntryTitle(entry.note, entry.category)
     }
-    val showRawNote = title == entry.category &&
-        note.isNotBlank() &&
-        note != entry.category &&
-        !isBankDetailNote(note)
+    val showRawNote = remember(title, note, entry.category) {
+        title == entry.category &&
+            note.isNotBlank() &&
+            note != entry.category &&
+            !isBankDetailNote(note)
+    }
+    val detailTime = remember(entry.time, entry.timeMillis) { detailTimeLabel(entry) }
+    val detailLine = remember(entry.category, entry.subCategory, note, showRawNote, detailTime) {
+        if (showRawNote) {
+            "$note · $detailTime"
+        } else {
+            "${formatCategoryLabel(entry.category, entry.subCategory)} · $detailTime"
+        }
+    }
+    val amountText = remember(entry.amount, entry.type) {
+        val sign = when (entry.type) {
+            "income" -> "+"
+            "other" -> ""
+            else -> "-"
+        }
+        sign + "¥" + "%,.2f".format(entry.amount)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(CurrentColors.surfaceVariant)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -1942,13 +2062,9 @@ private fun DetailEntryRow(entry: LedgerEntry) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
             OilText(
-                text = if (showRawNote) {
-                    "$note · ${detailTimeLabel(entry)}"
-                } else {
-                    "${formatCategoryLabel(entry.category, entry.subCategory)} · ${detailTimeLabel(entry)}"
-                },
+                text = detailLine,
                 style = OilTheme.typography.label,
                 color = TextSecondary,
                 maxLines = 1,
@@ -1956,14 +2072,9 @@ private fun DetailEntryRow(entry: LedgerEntry) {
             )
         }
         Spacer(Modifier.width(8.dp))
-        val sign = when (entry.type) {
-            "income" -> "+"
-            "other" -> ""
-            else -> "-"
-        }
         OilText(
-            text = sign + "¥" + "%,.2f".format(entry.amount),
-            style = OilTheme.typography.amount,
+            text = amountText,
+            style = OilTheme.typography.listAmount,
             color = if (entry.type == "income") CurrentColors.income else TextPrimary,
         )
     }

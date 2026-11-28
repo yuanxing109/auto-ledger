@@ -59,8 +59,8 @@ fun OilTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 64.dp)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (navigationIcon != null) {
@@ -69,7 +69,7 @@ fun OilTopBar(
                     contentDescription = "返回",
                     onClick = onNavigationClick,
                 )
-                Spacer(Modifier.size(12.dp))
+                Spacer(Modifier.size(8.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
                 OilText(
@@ -127,7 +127,7 @@ fun OilBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(68.dp)
+                .height(50.dp)
                 .selectableGroup(),
         ) {
             items.forEachIndexed { index, item ->
@@ -172,14 +172,14 @@ private fun OilBottomBarItem(
                 .size(width = 28.dp, height = 3.dp)
                 .background(if (selected) colors.accent else colors.surface),
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Image(
             painter = rememberVectorPainter(item.icon),
             contentDescription = item.label,
-            modifier = Modifier.size(21.dp),
+            modifier = Modifier.size(20.dp),
             colorFilter = ColorFilter.tint(contentColor),
         )
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(2.dp))
         OilText(
             text = item.label,
             style = OilTheme.typography.label,

@@ -41,10 +41,10 @@ internal fun OilSettingsPageColumn(content: @Composable () -> Unit) {
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = OilTheme.dimens.pagePadding, vertical = OilTheme.dimens.gap),
-            verticalArrangement = Arrangement.spacedBy(OilTheme.dimens.gapLarge),
+            verticalArrangement = Arrangement.spacedBy(OilTheme.dimens.gap),
         ) {
             content()
-            Spacer(Modifier.height(82.dp))
+            Spacer(Modifier.height(64.dp))
         }
     }
 }
@@ -85,7 +85,7 @@ internal fun OilInfoRow(title: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OilText(
@@ -110,13 +110,14 @@ internal fun OilSettingsRow(
     value: String? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    danger: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = OilTheme.colors
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 60.dp)
+            .heightIn(min = 46.dp)
             .then(
                 if (onClick == null) {
                     Modifier
@@ -124,7 +125,7 @@ internal fun OilSettingsRow(
                     Modifier.clickable(onClick = onClick)
                 },
             )
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
@@ -135,7 +136,7 @@ internal fun OilSettingsRow(
             OilText(
                 text = title,
                 style = OilTheme.typography.bodyStrong,
-                color = colors.ink,
+                color = if (danger) colors.danger else colors.ink,
             )
             if (summary != null) {
                 Spacer(Modifier.height(2.dp))

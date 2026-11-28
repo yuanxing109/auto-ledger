@@ -34,7 +34,7 @@ fun OilTabBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(50))
             .background(colors.surfaceMuted)
             .padding(4.dp)
@@ -54,7 +54,7 @@ fun OilTabBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = OilDimens.minTouch)
+                    .heightIn(min = 38.dp)
                     .clip(RoundedCornerShape(50))
                     .background(background)
                     .selectable(

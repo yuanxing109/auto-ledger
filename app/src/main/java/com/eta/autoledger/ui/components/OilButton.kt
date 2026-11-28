@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.eta.autoledger.ui.theme.OilDimens
 import com.eta.autoledger.ui.theme.OilTheme
 
 enum class OilButtonVariant {
@@ -76,7 +75,7 @@ fun OilButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .heightIn(min = OilDimens.minTouch)
+            .heightIn(min = 42.dp)
             .clip(shape)
             .background(background)
             .then(
@@ -92,7 +91,7 @@ fun OilButton(
                 indication = LocalIndication.current,
                 onClick = onClick,
             )
-            .padding(horizontal = 20.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -130,7 +129,7 @@ fun OilIconButton(
     modifier: Modifier = Modifier,
     tone: OilIconButtonTone = OilIconButtonTone.Plain,
     enabled: Boolean = true,
-    size: Dp = 44.dp,
+    size: Dp = 40.dp,
 ) {
     val colors = OilTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
@@ -186,7 +185,7 @@ fun OilIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    size: Dp = 44.dp,
+    size: Dp = 40.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(

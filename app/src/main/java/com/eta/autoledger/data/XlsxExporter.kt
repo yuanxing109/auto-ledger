@@ -8,7 +8,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * 极简 XLSX 生成器：单个 worksheet + inlineStr，不依赖 POI / 第三方库。
- * 列固定为：时间 / 类型 / 分类 / 金额 / 备注 / 来源。
+ * 列固定为：时间 / 类型 / 分类 / 分类子类 / 金额 / 备注 / 来源。
  */
 object XlsxExporter {
 
@@ -38,7 +38,7 @@ object XlsxExporter {
         "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>" +
         "</Relationships>"
 
-    private val HEADER = listOf("时间", "类型", "分类", "金额", "备注", "来源")
+    private val HEADER = listOf("时间", "类型", "分类", "分类子类", "金额", "备注", "来源")
 
     fun write(entries: List<LedgerEntry>, file: File) {
         file.parentFile?.mkdirs()
@@ -70,9 +70,10 @@ object XlsxExporter {
         append("<col min=\"1\" max=\"1\" width=\"20\" customWidth=\"1\"/>")
         append("<col min=\"2\" max=\"2\" width=\"10\" customWidth=\"1\"/>")
         append("<col min=\"3\" max=\"3\" width=\"14\" customWidth=\"1\"/>")
-        append("<col min=\"4\" max=\"4\" width=\"12\" customWidth=\"1\"/>")
-        append("<col min=\"5\" max=\"5\" width=\"36\" customWidth=\"1\"/>")
-        append("<col min=\"6\" max=\"6\" width=\"16\" customWidth=\"1\"/>")
+        append("<col min=\"4\" max=\"4\" width=\"14\" customWidth=\"1\"/>")
+        append("<col min=\"5\" max=\"5\" width=\"12\" customWidth=\"1\"/>")
+        append("<col min=\"6\" max=\"6\" width=\"48\" customWidth=\"1\"/>")
+        append("<col min=\"7\" max=\"7\" width=\"16\" customWidth=\"1\"/>")
         append("</cols><sheetData>")
         append("<row r=\"1\">")
         HEADER.forEachIndexed { index, title -> append(textCell(colName(index + 1), 1, title)) }
@@ -83,9 +84,10 @@ object XlsxExporter {
             append(textCell("A", row, entry.time))
             append(textCell("B", row, typeLabel(entry.type)))
             append(textCell("C", row, entry.category))
-            append(numberCell("D", row, entry.amount))
-            append(textCell("E", row, entry.note))
-            append(textCell("F", row, entry.source))
+            append(textCell("D", row, entry.subCategory.orEmpty()))
+            append(numberCell("E", row, entry.amount))
+            append(textCell("F", row, entry.note))
+            append(textCell("G", row, entry.source))
             append("</row>")
         }
         append("</sheetData></worksheet>")

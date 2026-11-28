@@ -7,7 +7,8 @@
 | Room | `auto_ledger.db` | 账单、去重键、解析规则 |
 | SharedPreferences | `auto_ledger` | 普通配置、二级分类树 |
 | EncryptedSharedPreferences | `auto_ledger_secure` | AI Key、WebDAV 账号与密码 |
-| 文件 | 应用私有目录 | 自定义背景图、临时图片、导出文件 |
+| 文件 | 应用私有目录 | 自定义背景图、临时图片 |
+| 公共文件 | `Download/AutoLedger/` | 用户主动导出的 CSV / XLSX |
 
 ## 2. Room 实体
 
@@ -195,12 +196,22 @@ is_recurring = 0
 
 - 微信账单。
 - 支付宝账单。
-- 通用模板。
+- 任意 CSV / TSV 动态行解析。
 - XLSX 日期序列和共享字符串。
+
+导入器不依赖固定表头或列顺序。每条记录先按 CSV/TSV 引号规则分词，再提取明确时间、
+金额和方向，最后把整行交给内置解析内核推断分类与商户。无法获得行内时间时跳过该行，
+不使用导入时的当前时间兜底。
+
+如果表格存在专用“备注 / 摘要 / note”列，该列文本会完整写入数据库，只清理首尾空白和
+换行格式，不在导入阶段截断。列表和弹窗的省略号仅属于展示层。明确的“分类子类 / 二级分类”
+列按行读取，有内容时保留，空单元格保持 NULL。
 
 导入预览区分新增、跳过和合并。金额必须为正数，界面交互后再写入。
 
-导出支持 CSV 和 XLSX。普通表格式面向账单交换，不保证携带完整转账配对元数据。
+导出支持 CSV 和 XLSX，均包含主分类和可空子分类，文件写入公共下载目录 `Download/AutoLedger/`。Android 10 及以上
+通过 `MediaStore.Downloads` 发布，Android 9 及以下使用公共 Downloads 目录并请求
+`WRITE_EXTERNAL_STORAGE`。普通表格式面向账单交换，不保证携带完整转账配对元数据。
 
 ## 9. WebDAV 备份
 

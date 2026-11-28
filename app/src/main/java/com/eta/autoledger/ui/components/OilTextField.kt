@@ -96,7 +96,7 @@ fun OilTextField(
                 text = label,
                 style = typography.label,
                 color = if (labelColor == Color.Unspecified) colors.inkMuted else labelColor,
-                modifier = Modifier.padding(start = 2.dp, bottom = 7.dp),
+                modifier = Modifier.padding(start = 2.dp, bottom = 5.dp),
             )
         }
         BasicTextField(
@@ -106,7 +106,7 @@ fun OilTextField(
                 .fillMaxWidth()
                 .bringIntoViewRequester(bringIntoViewRequester)
                 .onFocusChanged { focused = it.isFocused }
-                .heightIn(min = 56.dp)
+                .heightIn(min = 48.dp)
                 .clip(shape)
                 .background(colors.surfaceMuted)
                 .border(1.dp, borderColor, shape),
@@ -126,8 +126,8 @@ fun OilTextField(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .padding(start = 15.dp, end = if (trailingContent == null) 15.dp else 4.dp),
+                        .heightIn(min = 48.dp)
+                        .padding(start = 13.dp, end = if (trailingContent == null) 13.dp else 4.dp),
                     verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
                 ) {
                     if (leadingContent != null) {
@@ -137,7 +137,7 @@ fun OilTextField(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(vertical = 14.dp),
+                            .padding(vertical = 10.dp),
                     ) {
                         if (value.isEmpty() && placeholder != null) {
                             OilText(

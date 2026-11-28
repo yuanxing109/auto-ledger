@@ -829,7 +829,7 @@ private fun AmountCard(
     OilCard(
         modifier = Modifier.fillMaxWidth(),
         tone = OilCardTone.Hero,
-        contentPadding = PaddingValues(22.dp),
+        contentPadding = PaddingValues(16.dp),
     ) {
         OilText(
             text = "本次金额",
@@ -853,7 +853,7 @@ private fun AmountCard(
                 onValueChange = onAmountChange,
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 64.dp)
+                    .heightIn(min = 52.dp)
                     .focusRequester(focusRequester),
                 textStyle = OilTheme.typography.heroAmount.copy(color = colors.onHero),
                 singleLine = true,
@@ -957,7 +957,7 @@ private fun CategoryCell(
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(42.dp)
                 .clip(CircleShape)
                 .background(circleColor)
                 .then(

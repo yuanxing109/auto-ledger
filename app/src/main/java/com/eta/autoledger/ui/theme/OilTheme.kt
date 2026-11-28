@@ -10,6 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.remember
 
 val LocalOilColors = staticCompositionLocalOf { OilPalette.light }
 val LocalOilDimens = staticCompositionLocalOf { OilDimens.default }
@@ -55,12 +56,16 @@ fun OilThemeProvider(
     dark: Boolean,
     content: @Composable () -> Unit,
 ) {
+    val colors = remember(dark) { OilPalette.of(dark) }
+    val dimens = remember { OilDimens.default }
+    val typography = remember { OilTypography() }
+    val shapes = remember { OilShapes() }
     OilTheme.dark = dark
     CompositionLocalProvider(
-        LocalOilColors provides OilPalette.of(dark),
-        LocalOilDimens provides OilDimens.default,
-        LocalOilTypography provides OilTypography(),
-        LocalOilShapes provides OilShapes(),
+        LocalOilColors provides colors,
+        LocalOilDimens provides dimens,
+        LocalOilTypography provides typography,
+        LocalOilShapes provides shapes,
         content = content,
     )
 }

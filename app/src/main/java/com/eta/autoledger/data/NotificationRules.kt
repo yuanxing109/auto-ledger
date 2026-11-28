@@ -208,6 +208,7 @@ object NotificationRules {
     /** 命中即倾向收入，用于压制「微信支付收款」里「支付」的误判。 */
     private val STRONG_INCOME_WORDS = listOf(
         "收款成功", "收款到账", "收款", "到账", "已入账", "入账", "收入", "已存入",
+        "返现",
     )
     private val EXPENSE_WORDS = listOf(
         "支付成功", "付款成功", "已付款", "付款", "支付", "消费", "支出", "扣款",
@@ -370,6 +371,49 @@ object NotificationRules {
     }
 
     /**
+     * 导入文件的同步解析入口。
+     *
+     * 表格行已经由导入层完成引号剥离和时间提取，这里直接复用银行通知的内置解析内核。
+     * 不经过发送方闸门、pending 状态和数据库动态规则，避免把本地导入误当成实时通知。
+     */
+    internal fun parseImportedRow(
+        text: String,
+        postTime: Long,
+        categoryHints: Collection<String> = emptyList(),
+    ): NotifyBill? {
+        val body = normalize(text).trim()
+        if (body.isBlank() || postTime <= 0L) return null
+        val raw = NotifyRaw(
+            pkg = "auto-ledger-import",
+            title = "",
+            text = body,
+            bigText = "",
+            postTime = postTime,
+        )
+        return parseAs(
+            channel = NotifyChannel.BANK,
+            raw = raw,
+            expenseCats = CategoryStore.expense,
+            incomeCats = CategoryStore.income,
+            otherCats = CategoryStore.other,
+            context = null,
+            enforceNotificationGates = false,
+            importedDirectionHint = importedDirectionHint(categoryHints),
+        )
+    }
+
+    private fun importedDirectionHint(categoryHints: Collection<String>): String? {
+        val hints = categoryHints.map(::normalize).map(String::trim).filter(String::isNotEmpty).toSet()
+        if (hints.isEmpty()) return null
+        val groups = buildSet {
+            if (hints.any(CategoryStore.expense::contains)) add("expense")
+            if (hints.any(CategoryStore.income::contains)) add("income")
+            if (hints.any(CategoryStore.other::contains)) add("other")
+        }
+        return groups.singleOrNull()
+    }
+
+    /**
      * 解析一条通知。解析不出金额或方向时返回 null，交给调用方跳过。
      */
     private fun parseAs(
@@ -382,32 +426,38 @@ object NotificationRules {
         ignoreKeywords: Set<String> = emptySet(),
         forceKeywords: Set<String> = emptySet(),
         allowPending: Boolean = false,
+        enforceNotificationGates: Boolean = true,
+        importedDirectionHint: String? = null,
     ): NotifyBill? {
         // 归一化后再做一切判定与指纹：全角数字/逗号在这里被摊平成半角，
         // 否则 AMOUNT_YUAN 直接失配（详见 [normalize] 的注释）。
         val body = normalize(bodyOf(raw))
         if (body.isBlank()) return null
-        if (noiseWordsOf(channel).any { body.contains(it) }) return null
-        // ── 用户词库优先判定 ────────────────────────────────────
-        // 顺序刻意如此：认账词在拦截词之前。信用支付短信常同时出现「下单」与「已支付」，
-        // 只有「已支付」才代表钱真的出去了，拦截词此时必须让位，否则真实扣款被吞。
         val forced = forceKeywords.any { body.contains(it) }
-        if (!forced && ignoreKeywords.any { body.contains(it) }) return null
-        // 营销 / 待消费 / 团购券强拦截：见 NOT_CONSUMED_PATTERNS 的注释。
-        // 「未消费」类词 + 无任何「已扣款」证据 → 直接丢弃，绝不生成账单。
-        if (!forced && NOT_CONSUMED_PATTERNS.any { body.contains(it) } &&
-            PAID_PROOF_WORDS.none { body.contains(it) } &&
-            forceKeywords.none { body.contains(it) }
-        ) return null
-        // 预告类提醒（"明天将自动付款18.8"）：钱还没实际发生，等真实扣费通知到了再记。
-        // 用「将来时紧邻扣费动词」的正则判定，避免「将于明日发送账单」这类真交易被误杀。
-        if (!allowPending && !forced &&
-            COMPLETED_WORDS.none(body::contains) &&
-            FUTURE_CHARGE_PATTERNS.any { it.containsMatchIn(body) }
-        ) return null
+        if (enforceNotificationGates) {
+            if (noiseWordsOf(channel).any { body.contains(it) }) return null
+            // ── 用户词库优先判定 ────────────────────────────────
+            // 顺序刻意如此：认账词在拦截词之前。信用支付短信常同时出现「下单」与「已支付」，
+            // 只有「已支付」才代表钱真的出去了，拦截词此时必须让位，否则真实扣款被吞。
+            if (!forced && ignoreKeywords.any { body.contains(it) }) return null
+            // 营销 / 待消费 / 团购券强拦截：见 NOT_CONSUMED_PATTERNS 的注释。
+            if (!forced && NOT_CONSUMED_PATTERNS.any { body.contains(it) } &&
+                PAID_PROOF_WORDS.none { body.contains(it) } &&
+                forceKeywords.none { body.contains(it) }
+            ) return null
+            // 预告类提醒（"明天将自动付款18.8"）：钱还没实际发生。
+            if (!allowPending && !forced &&
+                COMPLETED_WORDS.none(body::contains) &&
+                FUTURE_CHARGE_PATTERNS.any { it.containsMatchIn(body) }
+            ) return null
+        }
         val amount = extractAmount(body) ?: return null
         if (amount <= 0.0 || amount > 1_000_000.0) return null
-        val direction = directionOf(body) ?: return null
+        val direction = directionOf(body)
+            ?: importedDirectionHint
+                ?.takeIf { !hasIncomeSignal(body) }
+                ?.let { Direction(it, 0.6f) }
+            ?: return null
         val cats = when (direction.type) {
             "income" -> incomeCats
             "other" -> otherCats
@@ -547,10 +597,20 @@ object NotificationRules {
         if (WITHDRAW_WORDS.any { body.contains(it) }) return Direction("other", 0.7f)
         if (RECHARGE_WORDS.any { body.contains(it) }) return Direction("other", 0.7f)
 
+        // 明确的扣款/扣费动作优先于“收款手续费”等收入名词。
+        if (listOf("扣款", "扣费", "已扣", "支出").any(body::contains)) {
+            return Direction("expense", 0.84f)
+        }
+
         // 「微信支付收款」「收款到账」这类是收入，即使文本里也出现「支付」二字
         val strongIncome = STRONG_INCOME_WORDS.any { body.contains(it) }
         val paid = body.contains("支付成功") || body.contains("付款成功") || body.contains("已付款")
         if (strongIncome && !paid) return Direction("income", 0.75f)
+
+        // 普通收入名词之后，再处理一般付款/支付动词。
+        if (listOf("付款", "支付").any(body::contains)) {
+            return Direction("expense", 0.82f)
+        }
 
         val incomeHits = INCOME_WORDS.count { body.contains(it) }
         val expenseHits = EXPENSE_WORDS.count { body.contains(it) }
@@ -568,6 +628,11 @@ object NotificationRules {
             else -> null
         }
     }
+
+    private fun hasIncomeSignal(body: String): Boolean =
+        INWARD_WORDS.any(body::contains) ||
+            STRONG_INCOME_WORDS.any(body::contains) ||
+            INCOME_WORDS.any(body::contains)
 
     private fun noteOf(body: String): String {
         var cleaned = body.trim()

@@ -137,11 +137,11 @@ object OilPalette {
 
 @Immutable
 data class OilDimens(
-    val cardPadding: Dp = lg,
-    val pagePadding: Dp = lg,
-    val gap: Dp = md,
+    val cardPadding: Dp = md,
+    val pagePadding: Dp = md,
+    val gap: Dp = sm,
     val gapSmall: Dp = sm,
-    val gapLarge: Dp = xl,
+    val gapLarge: Dp = lg,
     val radiusSmall: Dp = radiusMd,
     val radiusCard: Dp = radiusXl,
     val radiusSheet: Dp = radiusDialog,
@@ -169,52 +169,52 @@ data class OilTypography(
     val heroAmount: TextStyle = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Bold,
-        fontSize = 36.sp,
-        lineHeight = 42.sp,
+        fontSize = 28.sp,
+        lineHeight = 33.sp,
         fontFeatureSettings = "tnum",
     ),
     val amount: TextStyle = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Bold,
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
+        fontSize = 21.sp,
+        lineHeight = 26.sp,
         fontFeatureSettings = "tnum",
     ),
     val pageTitle: TextStyle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
+        fontSize = 20.sp,
+        lineHeight = 25.sp,
     ),
     val sectionTitle: TextStyle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 19.sp,
-        lineHeight = 25.sp,
+        fontSize = 16.sp,
+        lineHeight = 21.sp,
     ),
     val body: TextStyle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 23.sp,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
     ),
     val bodyStrong: TextStyle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
     ),
     val caption: TextStyle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 19.sp,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
     ),
     val label: TextStyle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
     ),
     val metric: TextStyle = TextStyle(
         fontFamily = FontFamily.Monospace,
@@ -233,8 +233,8 @@ data class OilTypography(
     val listAmount: TextStyle = TextStyle(
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 19.sp,
-        lineHeight = 25.sp,
+        fontSize = 17.sp,
+        lineHeight = 22.sp,
         fontFeatureSettings = "tnum",
     ),
 )
@@ -242,7 +242,7 @@ data class OilTypography(
 @Immutable
 data class OilShapes(
     val control: Shape = RoundedCornerShape(16.dp),
-    val card: Shape = RoundedCornerShape(24.dp),
-    val dialog: Shape = RoundedCornerShape(32.dp),
+    val card: Shape = RoundedCornerShape(16.dp),
+    val dialog: Shape = RoundedCornerShape(24.dp),
     val capsule: Shape = RoundedCornerShape(50),
 )

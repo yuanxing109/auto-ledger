@@ -4,6 +4,7 @@ import android.app.Application
 import android.annotation.SuppressLint
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.FlowPreview
 import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.data.LedgerRepository
@@ -11,9 +12,11 @@ import com.eta.autoledger.data.Summary
 import com.eta.autoledger.ui.model.DayGroupUi
 import com.eta.autoledger.ui.model.groupEntries
 import com.eta.autoledger.ui.model.mergeIntoTail
+import com.eta.autoledger.ui.model.toEntryUi
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,6 +30,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 
 /**
  * 账目内容版本号：只随「内容真的变了」递增，与翻页无关。
@@ -34,11 +40,13 @@ import kotlinx.coroutines.withContext
  * [count] 覆盖新增/删除（Room 的 COUNT 流会自己推），[editTick] 覆盖「改金额但条数不变」的编辑。
  * 预算卡这类派生数据拿它当 key，就不会因为翻页而重算。
  */
+@Immutable
 data class LedgerDataVersion(val count: Int = 0, val editTick: Int = 0)
 
+@Immutable
 data class BillsUiState(
-    val bills: List<LedgerEntry> = emptyList(),
-    val groups: List<DayGroupUi> = emptyList(),
+    val bills: ImmutableList<LedgerEntry> = persistentListOf(),
+    val groups: ImmutableList<DayGroupUi> = persistentListOf(),
     val isLoading: Boolean = true,
     val hasMore: Boolean = false,
     val totalCount: Int = 0,
@@ -70,7 +78,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      * `loadMore` 产生新 List 使 key 失效 → 每次翻页把已加载的 N 条全部重新分组，
      * 翻到第 k 页单次开销为 N，累计 ΣN ≈ O(n²)。迁到这里后每次翻页只处理新页（O(pageSize)）。
      */
-    private val groups = MutableStateFlow<List<DayGroupUi>>(emptyList())
+    private val groups = MutableStateFlow<ImmutableList<DayGroupUi>>(persistentListOf())
 
     /** 内容编辑计数：改金额/分类但条数不变时，只有它能反映「数据变了」。 */
     private val editTick = MutableStateFlow(0)
@@ -92,10 +100,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             LedgerDataVersion(),
         )
 
-    private val billsFlow = combine(firstPage, extraPages) { first, extra ->
+    private val billsFlow: Flow<ImmutableList<LedgerEntry>> = combine(firstPage, extraPages) { first, extra ->
         // 首屏刷新（新账插入、旧账删除）可能与已加载的追加页重叠，按 id 去重。
         val seen = HashSet<Long>(first.size + extra.size)
-        (first + extra).filter { seen.add(it.id) }
+        (first + extra).filter { seen.add(it.id) }.toImmutableList()
     }
 
     val billsState: StateFlow<BillsUiState> = combine(
@@ -131,7 +139,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         // 但账单多的用户首次启动仍是几百条，放到 Default 上做，别占主线程。
         viewModelScope.launch {
             firstPage.collect { first ->
-                groups.value = withContext(Dispatchers.Default) { groupEntries(first) }
+                groups.value = withContext(Dispatchers.Default) {
+                    groupEntries(first).toImmutableList()
+                }
                 loading.value = false
             }
         }
@@ -178,7 +188,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         // 合并本身仍是 CPU 活（新页每条都要算日期键/金额文本/配色），挪到 Default 上，
         // 主线程只负责最后一次性赋值。LedgerGrouping 的格式化器已换成线程安全的
         // java.time.DateTimeFormatter，正是为了这里能安全地跨线程调用。
-        val merged = withContext(Dispatchers.Default) { mergeIntoTail(groups.value, more) }
+        val merged = withContext(Dispatchers.Default) {
+            mergeIntoTail(groups.value, more).toImmutableList()
+        }
         groups.value = merged
         if (more.size < pageSize) exhausted.value = true
     }
@@ -198,6 +210,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     list
                 }
+            }
+            groups.update { current ->
+                replaceEntryInGroups(current, entry).toImmutableList()
             }
             // 编辑不改条数，count 流不会动，靠这个 tick 通知预算卡等派生数据重算。
             editTick.update { it + 1 }
@@ -244,6 +259,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             extraPages.value = emptyList()
             exhausted.value = false
         }
+    }
+
+    private fun replaceEntryInGroups(
+        groups: ImmutableList<DayGroupUi>,
+        entry: LedgerEntry,
+    ): List<DayGroupUi> = groups.map { group ->
+        val index = group.entries.indexOfFirst { it.ledger.id == entry.id }
+        if (index < 0) return@map group
+        val updatedEntries = group.entries.toMutableList().apply { this[index] = entry.toEntryUi() }
+        var expense = 0.0
+        var income = 0.0
+        updatedEntries.forEach { item ->
+            if (!item.ledger.isTransfer) {
+                if (item.signedAmount < 0) expense += -item.signedAmount else income += item.signedAmount
+            }
+        }
+        group.copy(
+            entries = updatedEntries.toImmutableList(),
+            expense = expense,
+            income = income,
+        )
     }
 
 }

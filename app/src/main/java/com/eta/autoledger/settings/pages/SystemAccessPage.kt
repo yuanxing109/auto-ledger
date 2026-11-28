@@ -1,8 +1,5 @@
 package com.eta.autoledger.settings
 
-import com.eta.autoledger.ui.theme.OilTheme
-import com.eta.autoledger.ui.components.OilButton
-import com.eta.autoledger.ui.components.OilButtonVariant
 import com.eta.autoledger.ui.components.OilText
 import android.Manifest
 import android.os.Build
@@ -11,34 +8,15 @@ import androidx.compose.runtime.LaunchedEffect
 import com.eta.autoledger.util.SystemAccess
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.eta.autoledger.AppPrefs
-import com.eta.autoledger.ui.components.OilDialog
-import com.eta.autoledger.data.LedgerRepository
 
 @Composable
 internal fun SystemAccessPage(prefs: AppPrefs) {
@@ -46,7 +24,6 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
     var beat by remember { mutableIntStateOf(0) }
-    var showClearConfirm by remember { mutableStateOf(false) }
 
     // 从系统设置返回时本页不会重建，用 1.5s 轮询把状态刷新回来
     LaunchedEffect(Unit) {
@@ -215,57 +192,6 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
 
         OilHintText("改完回到这一页，状态会在 1.5 秒内自动刷新。若「最近入账」长期显示「从未」，说明通道没通，先查上面标 ⚠️ 的项。")
 
-        // 危险操作区：放页尾 + danger 文字，避免在「功能」页被误触
-        OilSettingsGroup {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showClearConfirm = true }
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    OilText(
-                        text = "清空记账数据",
-                        style = OilTheme.typography.body.copy(color = OilTheme.colors.danger),
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    OilText(
-                        text = "删除全部账目，操作不可恢复",
-                        style = OilTheme.typography.caption.copy(color = OilTheme.colors.inkMuted),
-                    )
-                }
-            }
-        }
-    }
-
-    OilDialog(
-        show = showClearConfirm,
-        title = "清空所有账目？",
-        summary = "该操作不可恢复，确定要删除全部记账数据吗？",
-        maxWidth = 420.dp,
-        outsideMargin = DpSize(24.dp, 24.dp),
-        onDismissRequest = { showClearConfirm = false },
-    ) {
-        Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OilButton(
-                text = "取消",
-                variant = OilButtonVariant.Secondary,
-                onClick = { showClearConfirm = false },
-                modifier = Modifier.weight(1f),
-            )
-            OilButton(
-                text = "清空",
-                variant = OilButtonVariant.Danger,
-                onClick = {
-                        scope.launch { LedgerRepository.clear(context) }
-                        showClearConfirm = false
-                        scope.launch { snackbar.show("已清空记账数据") }
-                },
-                modifier = Modifier.weight(1f),
-            )
-        }
     }
 }
 

@@ -162,9 +162,9 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)"
           test -x "$APKSIGNER"
 
-          DEBUG_CERT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk |
+          DEBUG_CERT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>&1 |
             sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n1)"
-          RELEASE_CERT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk |
+          RELEASE_CERT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk 2>&1 |
             sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n1)"
 
           if [[ -z "$DEBUG_CERT" || -z "$RELEASE_CERT" || "$DEBUG_CERT" != "$RELEASE_CERT" ]]; then

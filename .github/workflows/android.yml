@@ -163,14 +163,20 @@ jobs:
           test -x "$APKSIGNER"
 
           DEBUG_CERT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>&1 |
-            sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n1)"
+            tr -d '\r' | sed -n 's/.*Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -n1)"
           RELEASE_CERT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk 2>&1 |
-            sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n1)"
+            tr -d '\r' | sed -n 's/.*Signer #1 certificate SHA-256 digest:[[:space:]]*//p' | head -n1)"
 
           if [[ -z "$DEBUG_CERT" || -z "$RELEASE_CERT" || "$DEBUG_CERT" != "$RELEASE_CERT" ]]; then
             echo "::error::Debug and release APK certificates differ."
             echo "debug=$DEBUG_CERT"
             echo "release=$RELEASE_CERT"
+            if [[ -z "$DEBUG_CERT" ]]; then
+              "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>&1 | head -n20 || true
+            fi
+            if [[ -z "$RELEASE_CERT" ]]; then
+              "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk 2>&1 | head -n20 || true
+            fi
             exit 1
           fi
           if [[ -n "${EXPECTED_CERT_SHA256:-}" && "$RELEASE_CERT" != "$EXPECTED_CERT_SHA256" ]]; then

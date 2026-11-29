@@ -6,13 +6,25 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-val defaultVersionCode = 1200
-val defaultVersionName = "1.2.0"
+val defaultVersionCode = 1210
+val defaultVersionName = "1.2.1"
 val autoLedgerVersionCode = providers.gradleProperty("autoLedgerVersionCode")
     .orElse(providers.environmentVariable("AUTO_LEDGER_VERSION_CODE"))
     .map { value -> value.toIntOrNull() ?: error("autoLedgerVersionCode 必须是整数") }
 val autoLedgerVersionName = providers.gradleProperty("autoLedgerVersionName")
     .orElse(providers.environmentVariable("AUTO_LEDGER_VERSION_NAME"))
+val signingPropertiesFile = rootProject.file("keystore.properties")
+val hasReleaseSigning = signingPropertiesFile.exists()
+val signingProperties = Properties().apply {
+    if (hasReleaseSigning) {
+        signingPropertiesFile.inputStream().use { load(it) }
+    }
+}
+
+fun requiredSigningProperty(name: String): String =
+    signingProperties.getProperty(name)
+        ?.takeIf(String::isNotBlank)
+        ?: error("keystore.properties 缺少 $name")
 
 android {
     namespace = "com.eta.autoledger"
@@ -33,15 +45,14 @@ android {
     }
 
     signingConfigs {
-        // 存在 keystore.properties 时启用真实 release 签名；否则回退 debug（不阻塞本地构建）
-        val ksFile = rootProject.file("keystore.properties")
-        if (ksFile.exists()) {
-            val ks = Properties().apply { ksFile.inputStream().use { load(it) } }
+        // Debug 与 Release 共用一把稳定密钥，避免 CI 每次 runner 生成不同的 debug 证书。
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(ks.getProperty("storeFile"))
-                storePassword = ks.getProperty("storePassword")
-                keyAlias = ks.getProperty("keyAlias")
-                keyPassword = ks.getProperty("keyPassword")
+                storeFile = file(requiredSigningProperty("storeFile"))
+                storePassword = requiredSigningProperty("storePassword")
+                keyAlias = requiredSigningProperty("keyAlias")
+                keyPassword = requiredSigningProperty("keyPassword")
+                storeType = signingProperties.getProperty("storeType") ?: "PKCS12"
             }
         }
     }
@@ -50,6 +61,7 @@ android {
         debug {
             // 调试包允许明文 HTTP，方便连本地 / 自建 WebDAV、AI 网关
             manifestPlaceholders["usesCleartext"] = "true"
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
         }
         release {
             isMinifyEnabled = true
@@ -58,7 +70,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = if (rootProject.file("keystore.properties").exists()) {
+            signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")

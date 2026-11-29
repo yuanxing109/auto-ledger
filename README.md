@@ -2,7 +2,7 @@
 
 AutoLedger 是一个面向 Android 的本地优先记账应用。它通过通知监听、短信、截屏和 AI 识图减少手工录入，并将账目保存在本机 Room 数据库中。
 
-当前发布版本为 **v1.2.0**。应用不要求注册账号，也不提供自有云端服务。网络访问仅发生在用户主动配置 AI 模型或 WebDAV 备份之后。
+当前发布版本为 **v1.2.1**。应用不要求注册账号，也不提供自有云端服务。网络访问仅发生在用户主动配置 AI 模型或 WebDAV 备份之后。
 
 ## 功能概览
 
@@ -59,7 +59,7 @@ macOS / Linux：
 .\gradlew.bat :app:assembleRelease
 ```
 
-发布构建会启用 R8 和资源压缩。存在根目录 `keystore.properties` 时使用 release 签名，否则回退 debug 签名以支持本地验证。
+发布构建会启用 R8 和资源压缩。存在根目录 `keystore.properties` 时，Debug 与 Release 共用同一把稳定密钥，避免 CI Runner 每次生成不同证书；本地缺少该文件时仍可回退 debug 签名做临时验证。
 
 ## 测试与质量门禁
 
@@ -74,11 +74,12 @@ CI 还会依次构建 debug 与 release APK。详细说明见 [测试与发布](
 
 默认版本定义在 `app/build.gradle.kts`：
 
-- `defaultVersionName = "1.2.0"`
-- `defaultVersionCode = 1200`
-- CI 推送 `main` 时使用 `1200 + GITHUB_RUN_NUMBER` 作为构建号。
+- `defaultVersionName = "1.2.1"`
+- `defaultVersionCode = 1210`
+- CI 推送 `main` 时使用 `1210 + GITHUB_RUN_NUMBER` 作为构建号。
 - 推送 `v*` Tag 时使用 Tag 中的版本名。
 - GitHub Actions 将 APK 直接发布到 GitHub Releases。
+- CI 使用 `AUTO_LEDGER_KEYSTORE_BASE64`、`AUTO_LEDGER_STORE_PASSWORD`、`AUTO_LEDGER_KEY_PASSWORD`、`AUTO_LEDGER_KEY_ALIAS` 和 `AUTO_LEDGER_SIGNING_CERT_SHA256` 固定签名身份，并校验 Debug / Release 证书一致。
 
 ## 权限与隐私
 

@@ -87,16 +87,17 @@ bash tools/check-ui-consistency.sh
 4. 运行 `:app:testDebugUnitTest`。
 5. 构建 Debug。
 6. 构建 Release。
-7. 在满足发布条件时复制 APK 到 `dist/`。
-8. 发布 GitHub Release。
+7. 校验 Debug 与 Release 证书 SHA-256 完全一致，并匹配固定的 `AUTO_LEDGER_SIGNING_CERT_SHA256`。
+8. 在满足发布条件时复制 APK 到 `dist/`。
+9. 发布 GitHub Release。
 
 ## 6. 版本号
 
 `app/build.gradle.kts` 当前默认值：
 
 ```kotlin
-val defaultVersionCode = 1200
-val defaultVersionName = "1.2.0"
+val defaultVersionCode = 1210
+val defaultVersionName = "1.2.1"
 ```
 
 CI 规则：
@@ -112,8 +113,8 @@ Release 由 `softprops/action-gh-release@v2` 创建或更新：
 
 - APK 直接作为 Release Asset。
 - 不使用 ZIP 包装。
-- `main` 构建使用 `v1.2.0` Tag。
-- `v1.2.0` 的标题为 `AutoLedger v1.2.0`。
+- 普通 `main` 构建的默认版本名为 `1.2.1`。
+- `v1.2.1` 的标题为 `AutoLedger v1.2.1`。
 - Tag 构建使用真实 Tag。
 - Release Notes 自动生成。
 
@@ -128,11 +129,11 @@ AutoLedger-<versionName>-release.apk
 - `git status` 干净。
 - `main` 与远端一致。
 - 版本名和构建号符合本轮发布。
-- 签名文件存在且有效。
+- 签名文件存在且有效，Debug 与 Release 证书指纹一致。
 - UI 门禁通过。
 - 单元测试通过。
 - Debug 构建成功。
-- Release 构建成功。
+- Release 构建成功，且 `AUTO_LEDGER_SIGNING_CERT_SHA256` 与实际 APK 证书匹配。
 - 若发布说明包含数据迁移，确认迁移测试通过。
 - 若发布说明包含 AI 改动，确认真实模型与图片格式完成手工验证。
 - GitHub Release 中只包含预期 APK。
@@ -158,5 +159,5 @@ R1 至 R3 违规必须修复。R4 至 R7 警告需要判断是否为本轮新增
 - `main` 是否真的收到 push。
 - Workflow 是否被并发取消。
 - 构建是否在测试或门禁步骤失败。
-- Release Tag 是否仍为 `v1.2.0`。
+- Release Tag 是否仍为 `v1.2.1`。
 - `contents: write` 权限是否被仓库策略覆盖。

@@ -159,7 +159,9 @@
 
 ### 签名
 
-检查 `keystore.properties` 中四个字段均存在。本地无签名文件时会回退 debug 签名，CI Release 发布前必须确认实际签名。
+检查 `keystore.properties` 中 `storeFile`、`storePassword`、`keyAlias`、`keyPassword` 均存在；PKCS12 密钥库同时保留 `storeType=PKCS12`。本地无签名文件时会回退 debug 签名，CI Release 发布前必须确认 Debug 与 Release 证书一致。
+
+如果 CI 报签名证书不匹配，检查五个签名 Secrets 是否完整，尤其是 `AUTO_LEDGER_SIGNING_CERT_SHA256` 是否仍对应 `AUTO_LEDGER_KEYSTORE_BASE64`。更换密钥会导致已安装应用无法覆盖安装，必须卸载一次后重装。
 
 ### UI 门禁
 
@@ -182,7 +184,7 @@ R1 至 R3 会阻断。R4 至 R7 当前是警告。
 - 确认变更已推送到 `main`。
 - 查看 Actions 是否被新的同分支运行取消。
 - 检查 UI 门禁、测试和构建步骤。
-- 检查 GitHub Release 是否已有同 Tag `v1.2.0`。
+- 检查 GitHub Release 是否已有同 Tag `v1.2.1`。
 - 检查 Workflow 的 `contents: write` 权限。
 
 ## 14. 收集日志

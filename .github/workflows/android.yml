@@ -35,6 +35,41 @@ jobs:
         with:
           gradle-version: 9.4.1
 
+      - name: Configure stable signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.AUTO_LEDGER_KEYSTORE_BASE64 }}
+          KEYSTORE_STORE_PASSWORD: ${{ secrets.AUTO_LEDGER_STORE_PASSWORD }}
+          KEYSTORE_KEY_PASSWORD: ${{ secrets.AUTO_LEDGER_KEY_PASSWORD }}
+          KEYSTORE_KEY_ALIAS: ${{ secrets.AUTO_LEDGER_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_BASE64:-}" ]]; then
+            if [[ "$GITHUB_REF_TYPE" == "tag" || "$GITHUB_REF" == "refs/heads/main" ]]; then
+              echo "::error::main/tag builds require the stable signing secrets."
+              exit 1
+            fi
+            echo "::warning::Signing secrets unavailable; pull request validation will use the runner debug key."
+            exit 0
+          fi
+          if [[ -z "${KEYSTORE_STORE_PASSWORD:-}" ||
+                -z "${KEYSTORE_KEY_PASSWORD:-}" ||
+                -z "${KEYSTORE_KEY_ALIAS:-}" ]]; then
+            echo "::error::Stable signing secrets are incomplete."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/autoledger-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          cat > keystore.properties <<EOF
+          storeFile=$KEYSTORE_PATH
+          storePassword=$KEYSTORE_STORE_PASSWORD
+          keyAlias=$KEYSTORE_KEY_ALIAS
+          keyPassword=$KEYSTORE_KEY_PASSWORD
+          storeType=PKCS12
+          EOF
+
       - name: Accept SDK licenses
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -117,6 +152,34 @@ jobs:
           AUTO_LEDGER_VERSION_NAME: ${{ steps.version.outputs.name }}
         run: >-
           ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK signing identity
+        shell: bash
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.AUTO_LEDGER_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)"
+          test -x "$APKSIGNER"
+
+          DEBUG_CERT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk |
+            sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n1)"
+          RELEASE_CERT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk |
+            sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n1)"
+
+          if [[ -z "$DEBUG_CERT" || -z "$RELEASE_CERT" || "$DEBUG_CERT" != "$RELEASE_CERT" ]]; then
+            echo "::error::Debug and release APK certificates differ."
+            echo "debug=$DEBUG_CERT"
+            echo "release=$RELEASE_CERT"
+            exit 1
+          fi
+          if [[ -n "${EXPECTED_CERT_SHA256:-}" && "$RELEASE_CERT" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::Release certificate does not match the pinned AutoLedger signing certificate."
+            echo "expected=$EXPECTED_CERT_SHA256"
+            echo "actual=$RELEASE_CERT"
+            exit 1
+          fi
+          echo "Signing certificate: $RELEASE_CERT"
 
       - name: List APKs
         if: always()

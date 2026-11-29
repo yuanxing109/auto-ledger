@@ -47,16 +47,27 @@ python3 tools/check-kotlin-syntax.py
 
 ## 3. 签名
 
-Release 签名读取仓库根目录 `keystore.properties`：
+Debug 与 Release 签名读取仓库根目录 `keystore.properties`：
 
 ```properties
 storeFile=/absolute/path/to/release.jks
 storePassword=...
 keyAlias=...
 keyPassword=...
+storeType=PKCS12
 ```
 
-文件不存在时，`assembleRelease` 回退 debug 签名。真实发布前必须检查 APK 签名。
+文件存在时，两个构建类型共用同一把密钥。GitHub Actions 通过以下 Secrets 重建同一配置：
+
+- `AUTO_LEDGER_KEYSTORE_BASE64`
+- `AUTO_LEDGER_STORE_PASSWORD`
+- `AUTO_LEDGER_KEY_PASSWORD`
+- `AUTO_LEDGER_KEY_ALIAS`
+- `AUTO_LEDGER_SIGNING_CERT_SHA256`
+
+`main` 和 Tag 构建缺少签名 Secrets 会直接失败。PR 校验在 Fork 无 Secrets 时允许使用 Runner 临时 debug 签名，但仍会校验 Debug 与 Release 证书一致。
+
+文件不存在时，本地 `assembleRelease` 回退 debug 签名。真实发布前必须检查 APK 签名。
 
 ## 4. 代码组织
 

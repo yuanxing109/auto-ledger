@@ -6,8 +6,8 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-val defaultVersionCode = 1210
-val defaultVersionName = "1.2.1"
+val defaultVersionCode = 1220
+val defaultVersionName = "1.2.2"
 val autoLedgerVersionCode = providers.gradleProperty("autoLedgerVersionCode")
     .orElse(providers.environmentVariable("AUTO_LEDGER_VERSION_CODE"))
     .map { value -> value.toIntOrNull() ?: error("autoLedgerVersionCode 必须是整数") }

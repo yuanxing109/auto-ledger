@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,8 +52,10 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.eta.autoledger.data.CategoryStore
 import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.data.LedgerRepository
@@ -80,6 +84,7 @@ import com.eta.autoledger.util.AppDateFormats
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Calendar
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -90,33 +95,62 @@ private data class Category(
 )
 
 private fun categoriesFor(context: android.content.Context, type: Int): List<Category> =
-    CategoryStore.names(context, type).map {
+    CategoryStore.manualNames(context, type).map {
         Category(it, CategoryStore.emoji(it), CategoryStore.color(it))
     }
 
 @Composable
-fun AddScreen(modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
+fun AddScreen(
+    modifier: Modifier = Modifier,
+    onDone: () -> Unit = {},
+    initialEntry: LedgerEntry? = null,
+    onEditSave: ((LedgerEntry) -> Unit)? = null,
+    onEditDelete: (() -> Unit)? = null,
+    onManageCategories: (Int) -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = LocalSnackbar.current
-    var type by rememberSaveable { mutableIntStateOf(0) }
-    var amountInput by rememberSaveable { mutableStateOf("") }
-    var note by rememberSaveable { mutableStateOf("") }
-    var selectedCategory by rememberSaveable { mutableStateOf(CategoryStore.expense.first()) }
-    var subCategory by rememberSaveable { mutableStateOf("") }
+    val isEditing = initialEntry != null
+    val initialType = when (initialEntry?.type) {
+        "income" -> 1
+        "other" -> 2
+        else -> 0
+    }
+    val initialTimeMillis = initialEntry?.timeMillis?.takeIf { it > 0L }
+        ?: System.currentTimeMillis()
+    var type by rememberSaveable(initialEntry?.id) { mutableIntStateOf(initialType) }
+    var amountInput by rememberSaveable(initialEntry?.id) {
+        mutableStateOf(
+            initialEntry?.amount?.let { value ->
+                String.format(Locale.ROOT, "%.2f", value)
+            }.orEmpty(),
+        )
+    }
+    var note by rememberSaveable(initialEntry?.id) { mutableStateOf(initialEntry?.note.orEmpty()) }
+    var selectedCategory by rememberSaveable(initialEntry?.id) {
+        mutableStateOf(initialEntry?.category ?: CategoryStore.expense.first())
+    }
+    var expandedCategory by rememberSaveable(initialEntry?.id) {
+        mutableStateOf<String?>(initialEntry?.category)
+    }
+    var subCategory by rememberSaveable(initialEntry?.id) {
+        mutableStateOf(initialEntry?.subCategory.orEmpty())
+    }
     // 记账时间用 saveable 的 epoch 毫秒保存：旋转/进程重建后不会悄悄退回「现在」，
     // 否则显示时间与保存时间会不一致（原来 calendar 用 remember，重建即丢失）。
-    var timeMillis by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var timeMillis by rememberSaveable(initialEntry?.id) { mutableLongStateOf(initialTimeMillis) }
     val calendar = remember { Calendar.getInstance().apply { timeInMillis = timeMillis } }
     var timeText by rememberSaveable {
         mutableStateOf(AppDateFormats.format(calendar, AppDateFormats.todayTime))
     }
     var showPicker by remember { mutableStateOf(false) }
     // 周期账单：开启后这条记录变成模板（同时也会作为本期实账入库）
-    var recurring by rememberSaveable { mutableStateOf(false) }
+    var recurring by rememberSaveable(initialEntry?.id) { mutableStateOf(false) }
     var recurringPeriod by rememberSaveable { mutableIntStateOf(1) } // 0=每周 1=每月 2=每年
     var showPeriodPicker by remember { mutableStateOf(false) }
     var showAiQuickEntry by rememberSaveable { mutableStateOf(false) }
+    var showAddSubCategory by remember { mutableStateOf(false) }
     var pickYear by remember { mutableIntStateOf(calendar.get(Calendar.YEAR)) }
     var pickMonth by remember { mutableIntStateOf(calendar.get(Calendar.MONTH)) }
     var pickDay by remember { mutableIntStateOf(calendar.get(Calendar.DAY_OF_MONTH)) }
@@ -126,11 +160,32 @@ fun AddScreen(modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
     // getSharedPreferences + getString + JSONArray 全量解析 + 逐项查 emoji/配色，
     // 原来写在组合体里，按一次数字键（amountInput 变化 → 整页重组）就重跑一遍。
     // 键用 type 而不是空：切到「收入/其他」时分类表本来就不同，必须重新取。
-    val currentCategories = remember(type) { categoriesFor(context, type) }
+    val storeRevision by CategoryStore.revision.collectAsStateWithLifecycle()
+    val currentCategories = remember(type, storeRevision, initialEntry?.category) {
+        val loaded = categoriesFor(context, type)
+        val initialCategory = initialEntry?.category
+        if (initialCategory != null && loaded.none { it.name == initialCategory }) {
+            loaded + Category(
+                name = initialCategory,
+                emoji = CategoryStore.emoji(initialCategory),
+                color = CategoryStore.color(initialCategory),
+            )
+        } else {
+            loaded
+        }
+    }
+    LaunchedEffect(type, storeRevision) {
+        if (currentCategories.none { it.name == selectedCategory }) {
+            val fallback = currentCategories.firstOrNull()?.name ?: CategoryStore.expense.first()
+            selectedCategory = fallback
+            expandedCategory = fallback
+            subCategory = ""
+        }
+    }
     val amountFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     var categoryRevision by remember { mutableIntStateOf(0) }
-    val subCategorySuggestions = remember(type, selectedCategory, categoryRevision) {
+    val subCategorySuggestions = remember(type, selectedCategory, categoryRevision, storeRevision) {
         CategoryStore.subCategories(context, type, selectedCategory)
     }
 
@@ -214,6 +269,7 @@ fun AddScreen(modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
         }
         val timeTextNow = AppDateFormats.format(calendar, AppDateFormats.dateTime)
         val normalizedSubCategory = CategoryStore.normalizeSubCategoryName(subCategory)
+        val editingEntry = initialEntry
         scope.launch {
             runCatching {
                 if (normalizedSubCategory != null) {
@@ -228,6 +284,21 @@ fun AddScreen(modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
                     ) {
                         error("子分类未能保存，请检查名称")
                     }
+                }
+                if (editingEntry != null) {
+                    onEditSave?.invoke(
+                        editingEntry.copy(
+                            amount = raw,
+                            type = typeValue,
+                            category = selectedCategory,
+                            subCategory = normalizedSubCategory,
+                            time = timeTextNow,
+                            timeMillis = timeMillis,
+                            note = note,
+                        ),
+                    )
+                    categoryRevision++
+                    return@runCatching
                 }
                 if (recurring) {
                     // 周期账单 = 一条模板 + 当期一笔实账。
@@ -328,7 +399,8 @@ fun AddScreen(modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
                     type = type,
                     onType = {
                         type = it
-                        selectedCategory = categoriesFor(context, it).first().name
+                        selectedCategory = CategoryStore.manualNames(context, it).first()
+                        expandedCategory = selectedCategory
                         subCategory = ""
                     },
                     timeText = timeText,
@@ -341,32 +413,46 @@ fun AddScreen(modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
                     note = note,
                     onNoteChange = { note = it },
                     onAiQuickEntry = { showAiQuickEntry = true },
+                    showAiQuickEntry = !isEditing,
                     focusRequester = amountFocusRequester,
                     onImeDone = { keyboardController?.hide() },
                 )
                 CategoryCard(
                     categories = currentCategories,
                     selected = selectedCategory,
-                    onSelect = {
-                        if (it != selectedCategory) subCategory = ""
-                        selectedCategory = it
+                    expanded = expandedCategory,
+                    subCategories = subCategorySuggestions,
+                    selectedSubCategory = subCategory,
+                    onPrimarySelect = { name ->
+                        if (name == "添加") {
+                            onManageCategories(type)
+                        } else {
+                            if (name != selectedCategory) subCategory = ""
+                            selectedCategory = name
+                            expandedCategory = if (expandedCategory == name) null else name
+                        }
                     },
+                    onSubCategorySelect = { subCategory = it },
+                    onAddSubCategory = { showAddSubCategory = true },
+                    onManageCategories = { onManageCategories(type) },
+                    allowManage = !isEditing,
                 )
-                SubCategoryField(
-                    value = subCategory,
-                    onValueChange = { subCategory = it },
-                    suggestions = subCategorySuggestions,
-                )
-                RecurringCard(
-                    enabled = recurring,
-                    onEnabled = { recurring = it },
-                    periodIndex = recurringPeriod,
-                    onPeriodClick = { showPeriodPicker = true },
-                    dateHint = timeText,
-                )
+                if (!isEditing) {
+                    RecurringCard(
+                        enabled = recurring,
+                        onEnabled = { recurring = it },
+                        periodIndex = recurringPeriod,
+                        onPeriodClick = { showPeriodPicker = true },
+                        dateHint = timeText,
+                    )
+                }
             }
 
-            SaveBar(onSave = { save(reset = false) })
+            SaveBar(
+                label = if (isEditing) "保存修改" else "保存这笔",
+                onDelete = onEditDelete,
+                onSave = { save(reset = false) },
+            )
         }
     }
 
@@ -395,42 +481,76 @@ fun AddScreen(modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
         onDismiss = { showAiQuickEntry = false },
         onParsed = ::applyAiQuickEntry,
     )
+
+    AddSubCategoryDialog(
+        show = showAddSubCategory,
+        category = selectedCategory,
+        onDismiss = { showAddSubCategory = false },
+        onSave = { value ->
+            val normalized = CategoryStore.normalizeSubCategoryName(value)
+            if (normalized == null) {
+                "请输入子分类名称"
+            } else {
+                val validation = CategoryStore.subCategoryValidationError(
+                    context,
+                    type,
+                    selectedCategory,
+                    normalized,
+                )
+                when {
+                    validation != null -> validation
+                    CategoryStore.addSubCategory(context, type, selectedCategory, normalized) -> {
+                        subCategory = normalized
+                        categoryRevision++
+                        showAddSubCategory = false
+                        null
+                    }
+                    else -> "添加失败，请稍后重试"
+                }
+            }
+        },
+    )
 }
 
 @Composable
-private fun SubCategoryField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    suggestions: List<String>,
+private fun AddSubCategoryDialog(
+    show: Boolean,
+    category: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> String?,
 ) {
-    val colors = OilTheme.colors
-    OilCard(modifier = Modifier.fillMaxWidth()) {
-        OilText(
-            text = "子分类（可选）",
-            style = OilTheme.typography.label,
-            color = colors.inkMuted,
-        )
-        Spacer(Modifier.height(OilTheme.dimens.gapSmall))
+    var value by remember(show, category) { mutableStateOf("") }
+    var error by remember(show, category) { mutableStateOf<String?>(null) }
+    OilDialog(
+        show = show,
+        title = "添加子分类",
+        summary = category,
+        onDismissRequest = onDismiss,
+    ) {
         OilTextField(
             value = value,
-            onValueChange = onValueChange,
-            placeholder = "如：外卖 / 堂食",
+            onValueChange = {
+                value = it
+                error = null
+            },
+            placeholder = "例如：外卖",
+            supportingText = error,
+            isError = error != null,
+            singleLine = true,
         )
-        if (value.isNotBlank() && suggestions.isNotEmpty()) {
-            Spacer(Modifier.height(OilTheme.dimens.gap))
-            Column(verticalArrangement = Arrangement.spacedBy(OilTheme.dimens.gapSmall)) {
-                suggestions.chunked(3).forEach { rowItems ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(OilTheme.dimens.gapSmall)) {
-                        rowItems.forEach { suggestion ->
-                            OilChoiceChip(
-                                text = suggestion,
-                                selected = suggestion == value,
-                                onClick = { onValueChange(suggestion) },
-                            )
-                        }
-                    }
-                }
-            }
+        Spacer(Modifier.height(OilTheme.dimens.gap))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OilButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f),
+                variant = OilButtonVariant.Secondary,
+            )
+            OilButton(
+                text = "添加",
+                onClick = { error = onSave(value) },
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -511,10 +631,14 @@ private fun TypeDateRow(
     timeText: String,
     onTime: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(OilTheme.dimens.gapSmall)) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             listOf("支出", "收入", "其他").forEachIndexed { index, label ->
                 OilTypeTab(
@@ -525,12 +649,7 @@ private fun TypeDateRow(
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            DatePill(timeText = timeText, onClick = onTime)
-        }
+        DatePill(timeText = timeText, onClick = onTime)
     }
 }
 
@@ -817,6 +936,7 @@ private fun AmountCard(
     note: String,
     onNoteChange: (String) -> Unit,
     onAiQuickEntry: () -> Unit,
+    showAiQuickEntry: Boolean,
     focusRequester: FocusRequester,
     onImeDone: () -> Unit,
 ) {
@@ -886,14 +1006,16 @@ private fun AmountCard(
             labelColor = colors.onHero,
             singleLine = true,
         )
-        Spacer(Modifier.height(OilTheme.dimens.gap))
-        OilButton(
-            text = "AI 帮我记",
-            onClick = onAiQuickEntry,
-            modifier = Modifier.fillMaxWidth(),
-            variant = OilButtonVariant.Secondary,
-            leadingIcon = MagicWandIcon,
-        )
+        if (showAiQuickEntry) {
+            Spacer(Modifier.height(OilTheme.dimens.gap))
+            OilButton(
+                text = "AI 帮我记",
+                onClick = onAiQuickEntry,
+                modifier = Modifier.fillMaxWidth(),
+                variant = OilButtonVariant.Secondary,
+                leadingIcon = MagicWandIcon,
+            )
+        }
     }
 }
 
@@ -901,9 +1023,17 @@ private fun AmountCard(
 private fun CategoryCard(
     categories: List<Category>,
     selected: String,
-    onSelect: (String) -> Unit,
+    expanded: String?,
+    subCategories: List<String>,
+    selectedSubCategory: String,
+    onPrimarySelect: (String) -> Unit,
+    onSubCategorySelect: (String) -> Unit,
+    onAddSubCategory: () -> Unit,
+    onManageCategories: () -> Unit,
+    allowManage: Boolean,
 ) {
     val colors = OilTheme.colors
+    val cells = if (allowManage) categories + Category("添加", "+", colors.accent) else categories
     OilCard(modifier = Modifier.fillMaxWidth()) {
         OilText(
             text = "选择分类",
@@ -911,25 +1041,90 @@ private fun CategoryCard(
             color = colors.ink,
         )
         Spacer(Modifier.height(OilTheme.dimens.gap))
-        categories.chunked(4).forEachIndexed { index, rowItems ->
+        cells.chunked(5).forEachIndexed { index, rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 rowItems.forEach { category ->
                     CategoryCell(
                         category = category,
                         selected = selected == category.name,
-                        onClick = {
-                            if (category.name != "添加") onSelect(category.name)
-                        },
+                        onClick = { onPrimarySelect(category.name) },
                         modifier = Modifier.weight(1f),
                     )
                 }
-                repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                repeat(5 - rowItems.size) { Spacer(Modifier.weight(1f)) }
             }
-            if (index != categories.chunked(4).lastIndex) {
+            if (rowItems.any { it.name == expanded }) {
+                Spacer(Modifier.height(OilTheme.dimens.gapSmall))
+                SubCategoryExpansion(
+                    subCategories = subCategories,
+                    selected = selectedSubCategory,
+                    onSelect = onSubCategorySelect,
+                    onAdd = onAddSubCategory,
+                    onManage = onManageCategories.takeIf { allowManage },
+                )
+            }
+            if (index != cells.chunked(5).lastIndex) {
                 Spacer(Modifier.height(OilTheme.dimens.gap))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubCategoryExpansion(
+    subCategories: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    onAdd: () -> Unit,
+    onManage: (() -> Unit)?,
+) {
+    val colors = OilTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(OilTheme.shapes.control)
+            .background(colors.surfaceMuted)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OilText(
+                text = "子分类",
+                style = OilTheme.typography.label,
+                color = colors.inkMuted,
+                modifier = Modifier.weight(1f),
+            )
+            if (onManage != null) {
+                OilChoiceChip(
+                    text = "管理分类",
+                    selected = false,
+                    onClick = onManage,
+                )
+            }
+        }
+        val chips = listOf("不指定") + subCategories + "新增"
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            chips.forEach { name ->
+                when (name) {
+                    "新增" -> OilChoiceChip(
+                        text = "+ 新增",
+                        selected = false,
+                        onClick = onAdd,
+                    )
+                    else -> OilChoiceChip(
+                        text = name,
+                        selected = (name == "不指定" && selected.isBlank()) || name == selected,
+                        icon = if (name == "不指定") "📌" else CategoryStore.subCategoryEmoji(name),
+                        onClick = { onSelect(if (name == "不指定") "" else name) },
+                    )
+                }
             }
         }
     }
@@ -990,12 +1185,17 @@ private fun CategoryCell(
             style = OilTheme.typography.label,
             color = if (selected) colors.ink else colors.inkMuted,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
 @Composable
-private fun SaveBar(onSave: () -> Unit) {
+private fun SaveBar(
+    label: String,
+    onDelete: (() -> Unit)?,
+    onSave: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1008,11 +1208,21 @@ private fun SaveBar(onSave: () -> Unit) {
                 bottom = 16.dp,
             ),
     ) {
-        OilButton(
-            text = "保存这笔",
-            onClick = onSave,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (onDelete != null) {
+                OilButton(
+                    text = "删除",
+                    onClick = onDelete,
+                    modifier = Modifier.weight(0.36f),
+                    variant = OilButtonVariant.Danger,
+                )
+            }
+            OilButton(
+                text = label,
+                onClick = onSave,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 @Composable

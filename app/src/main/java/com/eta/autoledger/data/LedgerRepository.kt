@@ -76,6 +76,42 @@ object LedgerRepository {
             limit = limit,
         )
 
+    /** 报表明细页的只读游标分页，避免把整个周期的分类账单一次读入内存。 */
+    suspend fun categoryDetailPage(
+        context: Context,
+        type: String,
+        categories: List<String>,
+        subCategoryFilter: CategoryDetailSubCategoryFilter,
+        subCategory: String?,
+        start: Long,
+        end: Long,
+        cursorTime: Long,
+        cursorId: Long,
+        limit: Int,
+    ): List<LedgerEntry> {
+        val normalizedCategories = categories
+            .map(String::trim)
+            .filter(String::isNotBlank)
+            .distinct()
+        require(normalizedCategories.isNotEmpty()) { "categories 不能为空" }
+        require(type == "expense" || type == "income") { "报表明细只支持 expense/income" }
+        require(subCategoryFilter != CategoryDetailSubCategoryFilter.EXACT || !subCategory.isNullOrBlank()) {
+            "EXACT 子分类过滤必须提供子分类名称"
+        }
+        require(limit > 0) { "limit 必须大于 0" }
+        return dao(context).categoryDetailPage(
+            type = type,
+            categories = normalizedCategories,
+            subCategoryMode = subCategoryFilter.ordinal,
+            subCategory = subCategory?.takeIf(String::isNotBlank),
+            start = start,
+            end = end,
+            cursorTime = cursorTime,
+            cursorId = cursorId,
+            limit = limit,
+        )
+    }
+
     suspend fun countSearch(
         context: Context,
         minAmount: Double,
@@ -474,6 +510,20 @@ object LedgerRepository {
         source: String,
         target: String?,
     ): Int = dao(context).moveSubCategoryBills(type, category, source, target)
+
+    suspend fun movePrimaryCategoryBills(
+        context: Context,
+        type: String,
+        source: String,
+        target: String,
+    ): Int = dao(context).movePrimaryCategoryBills(type, source, target)
+
+    suspend fun movePrimaryCategoryToFallbackBills(
+        context: Context,
+        type: String,
+        source: String,
+        target: String,
+    ): Int = dao(context).movePrimaryCategoryToFallbackBills(type, source, target)
 
     /**
      * 撤销删除：把被删账目按原 id 写回。

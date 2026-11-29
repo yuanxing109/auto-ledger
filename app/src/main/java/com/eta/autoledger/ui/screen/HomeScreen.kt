@@ -26,7 +26,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -46,7 +45,6 @@ import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.data.LedgerRepository
 import com.eta.autoledger.ui.OilIcons
-import com.eta.autoledger.ui.components.EntryEditDialog
 import com.eta.autoledger.ui.components.OilCard
 import com.eta.autoledger.ui.components.OilCardTone
 import com.eta.autoledger.ui.components.OilIconBadge
@@ -57,7 +55,6 @@ import com.eta.autoledger.ui.model.EntryUi
 import com.eta.autoledger.ui.model.formatCategoryLabel
 import com.eta.autoledger.ui.theme.OilTheme
 import com.eta.autoledger.ui.theme.oilPageSurface
-import com.eta.autoledger.ui.window.LocalSnackbar
 import com.eta.autoledger.util.AppDateFormats
 import com.eta.autoledger.viewmodel.HomeViewModel
 import java.util.Calendar
@@ -87,16 +84,13 @@ private data class HomeOverviewUi(
  * 日期格式统一来自 AppDateFormats，避免每次概览卡重组都构造重量级 formatter。
  */
 @Composable
-fun HomeScreen(modifier: Modifier = Modifier, onSearch: () -> Unit = {}) {
+fun HomeScreen(
+    modifier: Modifier = Modifier,
+    onSearch: () -> Unit = {},
+    onEditEntry: (LedgerEntry) -> Unit = {},
+) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val snackbar = LocalSnackbar.current
     val prefs = remember { AppPrefs.get(context) }
-    var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
-    // 弹窗需要「常驻组合、只切 show」才能播完退场动画，所以关掉后还要留一份数据给退场帧渲染。
-    // 直接读 editingEntry 会在关闭瞬间变成 null，弹窗内容当场清空。
-    var lastEditingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
-    LaunchedEffect(editingEntry) { if (editingEntry != null) lastEditingEntry = editingEntry }
     val vm: HomeViewModel = viewModel()
     val billsState by vm.billsState.collectAsStateWithLifecycle()
     val summary by vm.summaryState.collectAsStateWithLifecycle()
@@ -173,9 +167,6 @@ fun HomeScreen(modifier: Modifier = Modifier, onSearch: () -> Unit = {}) {
             autoRecordEnabled = autoRecordEnabled,
         )
     }
-    val onEntryClick = remember {
-        { entry: LedgerEntry -> editingEntry = entry }
-    }
     val loadMore = remember(vm) { { vm.loadMore() } }
 
     HomeLedgerList(
@@ -185,51 +176,8 @@ fun HomeScreen(modifier: Modifier = Modifier, onSearch: () -> Unit = {}) {
         hasMore = billsState.hasMore,
         onLoadMore = loadMore,
         onSearch = onSearch,
-        onEntryClick = onEntryClick,
+        onEntryClick = onEditEntry,
     )
-
-    lastEditingEntry?.let { entry ->
-        EntryEditDialog(
-            show = editingEntry != null,
-            entry = entry,
-            onDismiss = { editingEntry = null },
-            onSave = { amount, category, note ->
-                vm.updateEntry(
-                    entry.copy(
-                        amount = amount,
-                        category = category,
-                        note = note,
-                        isTransfer = false,
-                        transferPairId = null,
-                    ),
-                )
-                editingEntry = null
-                scope.launch { snackbar.show("已更新") }
-            },
-            onReleaseTransfer = entry.transferPairId?.let { pairId ->
-                {
-                    editingEntry = null
-                    scope.launch {
-                        val released = runCatching { vm.releaseTransferPair(pairId).await() }.getOrNull()
-                        if (released != null && released > 0) {
-                            snackbar.show("已解除内部转账合并")
-                        }
-                    }
-                }
-            },
-            onDelete = {
-                val removed = entry
-                editingEntry = null
-                scope.launch {
-                    // 先等删除真正落库，再弹撤销——否则用户可能在 delete 未完成时点撤销，
-                    // restoreEntry 的 insert 会因 id 冲突被 IGNORE 丢弃，随后 delete 又把记录删掉。
-                    val snapshot = vm.deleteEntry(removed.id).await()
-                    val undone = snackbar.showUndo("已删除")
-                    if (undone) vm.restoreEntry(snapshot ?: removed)
-                }
-            },
-        )
-    }
 }
 
 @Composable

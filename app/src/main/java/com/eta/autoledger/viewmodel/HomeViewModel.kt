@@ -9,6 +9,7 @@ import kotlinx.coroutines.FlowPreview
 import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.data.LedgerRepository
 import com.eta.autoledger.data.Summary
+import com.eta.autoledger.data.CategoryStore
 import com.eta.autoledger.ui.model.DayGroupUi
 import com.eta.autoledger.ui.model.groupEntries
 import com.eta.autoledger.ui.model.mergeIntoTail
@@ -29,6 +30,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -70,6 +73,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val loadMoreRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     private var loadingMore = false
+    private var latestFirstPage: ImmutableList<LedgerEntry> = persistentListOf()
+    private val groupingMutex = Mutex()
+    private var pageGeneration = 0L
 
     /**
      * 已分组结果。翻页时只把新页并进尾部（[mergeIntoTail]），不重算已加载部分。
@@ -139,9 +145,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         // 但账单多的用户首次启动仍是几百条，放到 Default 上做，别占主线程。
         viewModelScope.launch {
             firstPage.collect { first ->
-                groups.value = withContext(Dispatchers.Default) {
-                    groupEntries(first).toImmutableList()
-                }
+                latestFirstPage = first.toImmutableList()
+                resetPagedGroups()
                 loading.value = false
             }
         }
@@ -151,9 +156,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 .drop(1)
                 .distinctUntilChanged()
                 .collect {
-                    if (extraPages.value.isNotEmpty()) extraPages.value = emptyList()
-                    exhausted.value = false
+                    resetPagedGroups()
                 }
+        }
+        // 分类定义或历史分类名称变化后，追加页缓存可能仍带旧分类文本。
+        viewModelScope.launch {
+            CategoryStore.revision.drop(1).collect {
+                resetPagedGroups()
+            }
         }
         // 触底加载防抖：300ms 内只处理最后一次请求
         viewModelScope.launch {
@@ -171,28 +181,43 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun loadNextPage() {
-        val last = billsState.value.bills.lastOrNull() ?: return
-        val cursorTime = if (last.timeMillis > 0) {
-            last.timeMillis
-        } else {
-            LedgerRepository.parseTime(last.time)?.timeInMillis ?: 0L
+        groupingMutex.withLock {
+            val generation = pageGeneration
+            val last = billsState.value.bills.lastOrNull() ?: return
+            val cursorTime = if (last.timeMillis > 0) {
+                last.timeMillis
+            } else {
+                LedgerRepository.parseTime(last.time)?.timeInMillis ?: 0L
+            }
+            val more = LedgerRepository.pageBefore(context, cursorTime, last.id, pageSize)
+            if (generation != pageGeneration) return@withLock
+            if (more.isEmpty()) {
+                exhausted.value = true
+                return@withLock
+            }
+            extraPages.value = (extraPages.value + more).distinctBy { it.id }
+            // 增量合并：只对新页做转换并接到末组，已加载部分不重算。
+            // 原实现放在 UI 的 remember(entries) 里，每次翻页都全量重分组 → 累计 O(n²)。
+            // 合并本身仍是 CPU 活（新页每条都要算日期键/金额文本/配色），挪到 Default 上，
+            // 主线程只负责最后一次性赋值。LedgerGrouping 的格式化器已换成线程安全的
+            // java.time.DateTimeFormatter，正是为了这里能安全地跨线程调用。
+            val merged = withContext(Dispatchers.Default) {
+                mergeIntoTail(groups.value, more).toImmutableList()
+            }
+            groups.value = merged
+            if (more.size < pageSize) exhausted.value = true
         }
-        val more = LedgerRepository.pageBefore(context, cursorTime, last.id, pageSize)
-        if (more.isEmpty()) {
-            exhausted.value = true
-            return
+    }
+
+    private suspend fun resetPagedGroups() {
+        groupingMutex.withLock {
+            pageGeneration++
+            extraPages.value = emptyList()
+            groups.value = withContext(Dispatchers.Default) {
+                groupEntries(latestFirstPage).toImmutableList()
+            }
+            exhausted.value = false
         }
-        extraPages.value = (extraPages.value + more).distinctBy { it.id }
-        // 增量合并：只对新页做转换并接到末组，已加载部分不重算。
-        // 原实现放在 UI 的 remember(entries) 里，每次翻页都全量重分组 → 累计 O(n²)。
-        // 合并本身仍是 CPU 活（新页每条都要算日期键/金额文本/配色），挪到 Default 上，
-        // 主线程只负责最后一次性赋值。LedgerGrouping 的格式化器已换成线程安全的
-        // java.time.DateTimeFormatter，正是为了这里能安全地跨线程调用。
-        val merged = withContext(Dispatchers.Default) {
-            mergeIntoTail(groups.value, more).toImmutableList()
-        }
-        groups.value = merged
-        if (more.size < pageSize) exhausted.value = true
     }
 
     fun loadMore() {
@@ -204,15 +229,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             LedgerRepository.update(context, entry)
             // 第 20 条之后的账目在 extraPages 缓存里，不随首屏 Flow 刷新，这里就地替换，
             // 否则编辑后列表仍显示旧值（更新不改 count，不会触发 extraPages 清空）。
-            extraPages.update { list ->
-                if (list.any { it.id == entry.id }) {
-                    list.map { if (it.id == entry.id) entry else it }
-                } else {
-                    list
+            groupingMutex.withLock {
+                extraPages.update { list ->
+                    if (list.any { it.id == entry.id }) {
+                        list.map { if (it.id == entry.id) entry else it }
+                    } else {
+                        list
+                    }
                 }
-            }
-            groups.update { current ->
-                replaceEntryInGroups(current, entry).toImmutableList()
+                groups.update { current ->
+                    replaceEntryInGroups(current, entry).toImmutableList()
+                }
             }
             // 编辑不改条数，count 流不会动，靠这个 tick 通知预算卡等派生数据重算。
             editTick.update { it + 1 }
@@ -229,7 +256,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun deleteEntry(id: Long): Deferred<LedgerEntry?> = viewModelScope.async(Dispatchers.IO) {
         val snapshot = LedgerRepository.delete(context, id)
-        extraPages.update { list -> list.filterNot { it.id == id } }
+        groupingMutex.withLock {
+            pageGeneration++
+            extraPages.update { list -> list.filterNot { it.id == id } }
+        }
         snapshot
     }
 
@@ -237,9 +267,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun releaseTransferPair(pairId: String): Deferred<Int> = viewModelScope.async(Dispatchers.IO) {
         val released = LedgerRepository.releaseTransferPair(context, pairId)
         if (released > 0) {
-            extraPages.value = emptyList()
-            exhausted.value = false
-            editTick.update { it + 1 }
+            groupingMutex.withLock {
+                pageGeneration++
+                extraPages.value = emptyList()
+                exhausted.value = false
+                editTick.update { it + 1 }
+            }
         }
         released
     }
@@ -256,8 +289,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             // 撤销后列表要立刻回显：首屏 20 条由 Room Flow 自动推回来，但第 20 条之后
             // 存在 extraPages 这个手动缓存里，光写库不会让它们回来。丢掉追加页并允许
             // 重新翻页，用户继续下滑时能重新取到（分组由 firstPage 的收集器自己刷新）。
-            extraPages.value = emptyList()
-            exhausted.value = false
+            groupingMutex.withLock {
+                pageGeneration++
+                extraPages.value = emptyList()
+                exhausted.value = false
+            }
         }
     }
 

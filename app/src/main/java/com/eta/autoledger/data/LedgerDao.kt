@@ -22,6 +22,12 @@ data class CategoryAgg(
     @ColumnInfo(name = "subCategory") val subCategory: String? = null,
 )
 
+enum class CategoryDetailSubCategoryFilter {
+    ANY,
+    EXACT,
+    UNCLASSIFIED,
+}
+
 /** DAO 与纯 JVM SQLite 测试共用的查询语句，避免测试复制一份不同 SQL。 */
 internal object LedgerDaoSql {
     const val DUAL_CATEGORY_AGGREGATION =
@@ -31,6 +37,17 @@ internal object LedgerDaoSql {
             "AND is_recurring = 0 AND is_transfer = 0 " +
             "AND timestamp >= :start AND timestamp < :end " +
             "GROUP BY category, sub_category ORDER BY category ASC, total DESC"
+
+    const val CATEGORY_DETAIL_PAGE =
+        "SELECT * FROM Bill " +
+            "WHERE is_recurring = 0 AND is_transfer = 0 AND type = :type " +
+            "AND category IN (:categories) " +
+            "AND timestamp >= :start AND timestamp < :end " +
+            "AND (:subCategoryMode = 0 " +
+            "OR (:subCategoryMode = 1 AND sub_category = :subCategory) " +
+            "OR (:subCategoryMode = 2 AND (sub_category IS NULL OR TRIM(sub_category) = ''))) " +
+            "AND (timestamp < :cursorTime OR (timestamp = :cursorTime AND id < :cursorId)) " +
+            "ORDER BY timestamp DESC, id DESC LIMIT :limit"
 
     const val COUNT_SUB_CATEGORY_BILLS =
         "SELECT COUNT(*) FROM Bill WHERE type = :type AND category = :category " +
@@ -195,6 +212,14 @@ interface LedgerDao {
     @Query(LedgerDaoSql.MOVE_SUB_CATEGORY_BILLS)
     suspend fun moveSubCategoryBills(type: String, category: String, source: String, target: String?): Int
 
+    /** 重命名用户主分类时同步历史账单和周期模板。 */
+    @Query("UPDATE Bill SET category = :target WHERE type = :type AND category = :source")
+    suspend fun movePrimaryCategoryBills(type: String, source: String, target: String): Int
+
+    /** 删除用户主分类时迁移到系统兜底分类，原用户子分类无法沿用，清空子分类。 */
+    @Query("UPDATE Bill SET category = :target, sub_category = NULL WHERE type = :type AND category = :source")
+    suspend fun movePrimaryCategoryToFallbackBills(type: String, source: String, target: String): Int
+
     // ---- 一次性聚合：给桌面小部件与提醒用，避免把全表读进内存再 filter/sum ----
 
     @Query(
@@ -270,6 +295,19 @@ interface LedgerDao {
         keyword: String,
         limit: Int,
     ): Flow<List<LedgerEntry>>
+
+    @Query(LedgerDaoSql.CATEGORY_DETAIL_PAGE)
+    suspend fun categoryDetailPage(
+        type: String,
+        categories: List<String>,
+        subCategoryMode: Int,
+        subCategory: String?,
+        start: Long,
+        end: Long,
+        cursorTime: Long,
+        cursorId: Long,
+        limit: Int,
+    ): List<LedgerEntry>
 
     /**
      * 与 [search] 同条件的一次性命中数，给筛选面板实时显示「应用 (N 条)」。

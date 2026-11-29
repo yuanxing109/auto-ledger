@@ -88,14 +88,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.eta.autoledger.data.CategoryStore
+import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.ui.screen.AddScreen
+import com.eta.autoledger.ui.screen.EntryEditorScreen
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.screenshot.VisionHelper
 import com.eta.autoledger.settings.SettingsPage
 import com.eta.autoledger.settings.SettingsScreen
 import com.eta.autoledger.ui.screen.HomeScreen
+import com.eta.autoledger.ui.screen.ReportDetailScreen
+import com.eta.autoledger.ui.screen.ReportDetailTarget
 import com.eta.autoledger.ui.screen.ReportScreen
+import com.eta.autoledger.ui.screen.ReportScreenState
 import com.eta.autoledger.ui.screen.SearchScreen
 import com.eta.autoledger.ui.theme.AppTheme
 import com.eta.autoledger.ui.theme.OilTheme
@@ -103,6 +110,7 @@ import com.eta.autoledger.ui.theme.LocalOilWallpaperActive
 import com.eta.autoledger.ui.window.LedgerSnackbar
 import com.eta.autoledger.ui.window.LedgerSnackbarHost
 import com.eta.autoledger.ui.window.LocalSnackbar
+import com.eta.autoledger.viewmodel.HomeViewModel
 
 private data class Tab(
     val label: String,
@@ -123,11 +131,26 @@ fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
         }
         var showAiSheet by remember { mutableStateOf(false) }
         var showSearch by remember { mutableStateOf(false) }
+        var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
+        var lastEditingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
+        var reportDetailTarget by remember { mutableStateOf<ReportDetailTarget?>(null) }
+        var lastReportDetailTarget by remember { mutableStateOf<ReportDetailTarget?>(null) }
+        LaunchedEffect(editingEntry) {
+            if (editingEntry != null) lastEditingEntry = editingEntry
+        }
+        LaunchedEffect(reportDetailTarget) {
+            if (reportDetailTarget != null) lastReportDetailTarget = reportDetailTarget
+        }
+        val homeViewModel: HomeViewModel = viewModel()
+        val ledgerDataVersion by homeViewModel.dataVersion.collectAsStateWithLifecycle()
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
         // 全局 Snackbar：自己维护「同一时刻只有一条」的模型（见 LedgerSnackbar），
         // 新提示直接顶掉旧的，不会在屏幕里排队堆叠。
         val snackbar = remember { LedgerSnackbar() }
+        val openEditor = remember {
+            { entry: LedgerEntry -> editingEntry = entry }
+        }
 
         LaunchedEffect(openAddRequest) {
             if (openAddRequest > 0) {
@@ -182,8 +205,10 @@ fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
             cameraLauncher.launch(uri)
         }
         BackHandler(enabled = selected != 0) { selected = 0 }
+        BackHandler(enabled = reportDetailTarget != null) { reportDetailTarget = null }
 
         var reportTab by rememberSaveable { mutableIntStateOf(1) }
+        val reportScreenState = remember { ReportScreenState() }
         val reportShareRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
         val tabs = listOf(
             Tab("记账", OilIcons.Home),
@@ -198,6 +223,8 @@ fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
         val overlayDuration = rememberMotionDuration(200)
         val pageDuration = rememberMotionDuration(180)
         val overlay = when {
+            editingEntry != null -> 3
+            reportDetailTarget != null -> 4
             showSettings -> 1
             showSearch -> 2
             else -> 0
@@ -220,7 +247,55 @@ fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
                             onClose = { showSettings = false },
                         )
 
-                        2 -> SearchScreen(onClose = { showSearch = false })
+                        2 -> SearchScreen(
+                            onClose = { showSearch = false },
+                            onEditEntry = openEditor,
+                        )
+
+                        3 -> lastEditingEntry?.let { entry ->
+                            EntryEditorScreen(
+                                entry = entry,
+                                onClose = { editingEntry = null },
+                                onSave = { updated ->
+                                    homeViewModel.updateEntry(updated)
+                                    editingEntry = null
+                                    scope.launch { snackbar.show("已更新") }
+                                },
+                                onDelete = {
+                                    editingEntry = null
+                                    scope.launch {
+                                        val snapshot = homeViewModel.deleteEntry(entry.id).await()
+                                        if (snackbar.showUndo("已删除")) {
+                                            homeViewModel.restoreEntry(snapshot ?: entry)
+                                        }
+                                    }
+                                },
+                                onReleaseTransfer = entry.transferPairId?.let { pairId ->
+                                    {
+                                        editingEntry = null
+                                        scope.launch {
+                                            val released = runCatching {
+                                                homeViewModel.releaseTransferPair(pairId).await()
+                                            }.getOrNull()
+                                            if (released != null && released > 0) {
+                                                snackbar.show("已解除内部转账合并")
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        } ?: Box(Modifier.fillMaxSize())
+
+                        4 -> lastReportDetailTarget?.let { target ->
+                            ReportDetailScreen(
+                                target = target,
+                                contentVersion = ledgerDataVersion.count.toLong() * 1_000_000L +
+                                    ledgerDataVersion.editTick,
+                                onBack = { reportDetailTarget = null },
+                                onEditEntry = openEditor,
+                                onTargetChange = { reportDetailTarget = it },
+                            )
+                        } ?: Box(Modifier.fillMaxSize())
 
                         else -> OilScaffold(
                             containerColor = Color.Transparent,
@@ -257,6 +332,7 @@ fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
                                                     },
                                                 )
                                             }
+
                                         },
                                     )
                                 }
@@ -292,13 +368,26 @@ fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
                                 label = "page",
                             ) { tab ->
                                 when (tab) {
-                                    0 -> HomeScreen(Modifier.padding(padding), onSearch = { showSearch = true })
-                                    1 -> AddScreen(Modifier.padding(padding), onDone = { selected = 0 })
+                                    0 -> HomeScreen(
+                                        Modifier.padding(padding),
+                                        onSearch = { showSearch = true },
+                                        onEditEntry = openEditor,
+                                    )
+                                    1 -> AddScreen(
+                                        modifier = Modifier.padding(padding),
+                                        onDone = { selected = 0 },
+                                        onManageCategories = {
+                                            settingsPage = SettingsPage.Categories
+                                            showSettings = true
+                                        },
+                                    )
                                     else -> ReportScreen(
                                         modifier = Modifier.padding(padding),
                                         tab = reportTab,
                                         onTab = { reportTab = it },
                                         shareRequests = reportShareRequests,
+                                        onOpenCategoryDetail = { reportDetailTarget = it },
+                                        state = reportScreenState,
                                     )
                                 }
                             }

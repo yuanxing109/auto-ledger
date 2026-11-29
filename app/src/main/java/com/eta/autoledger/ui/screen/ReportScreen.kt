@@ -14,8 +14,6 @@ import com.eta.autoledger.ui.components.OilTabBar
 import com.eta.autoledger.ui.theme.OilPalette
 import com.eta.autoledger.ui.theme.OilTheme
 import com.eta.autoledger.ui.theme.oilPageSurface
-import com.eta.autoledger.ui.model.formatCategoryLabel
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
@@ -33,7 +31,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -45,19 +42,18 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -70,7 +66,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -89,7 +84,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -100,12 +94,12 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.eta.autoledger.data.CategoryAgg
 import com.eta.autoledger.data.CategoryBreakdown
+import com.eta.autoledger.data.CategoryStore
 import com.eta.autoledger.data.ReportAggregate
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.data.ReportRepository
@@ -117,6 +111,7 @@ import com.eta.autoledger.ui.window.LocalSnackbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -158,12 +153,36 @@ private data class ReportFrame(
  * 渲染时就不会出现「标题已是年报、数字还是月报」。
  */
 @Immutable
-private data class LoadedReport(
+internal data class LoadedReport(
     val tab: Int,
     val offset: Int,
     val income: Boolean,
     val aggregate: ReportAggregate,
 )
+
+@Immutable
+internal data class ReportQueryKey(
+    val tab: Int,
+    val offset: Int,
+    val income: Boolean,
+    val startDay: Int,
+)
+
+@Immutable
+internal data class ReportTabPreferences(
+    val offset: Int = 0,
+    val income: Boolean = false,
+    val subCategory: Boolean = false,
+)
+
+@Stable
+class ReportScreenState {
+    internal var initializedStartDay: Int? = null
+    internal val tabPreferences = mutableStateMapOf<Int, ReportTabPreferences>()
+    internal val reportCache = mutableStateMapOf<ReportQueryKey, LoadedReport>()
+    internal val lastLoadedByTab = mutableStateMapOf<Int, LoadedReport>()
+    internal val scrollPositions = mutableStateMapOf<Int, Int>()
+}
 
 /**
  * 周期/口径变化后的合并窗口。只用于「已有数据」之后的切换：
@@ -225,7 +244,7 @@ internal fun barBucketRange(tab: Int, key: String?): Pair<Long, Long>? {
 private val DonutPalette: List<Color> get() = CurrentColors.charts
 
 @Immutable
-private data class CategorySlice(
+internal data class CategorySlice(
     val name: String,
     val displayName: String = name,
     val emoji: String,
@@ -233,7 +252,11 @@ private data class CategorySlice(
     val amount: Double,
     val count: Int,
     val percent: Float,
+    val mainCategoryPercent: Float = percent,
     val subCategories: List<SubCategoryShare> = emptyList(),
+    val sourceCategories: List<String> = listOf(name),
+    val subCategoryName: String? = null,
+    val subCategoryOnly: Boolean = false,
 ) {
     val hasSubCategories: Boolean
         get() = subCategories.any { !it.name.isNullOrBlank() }
@@ -243,6 +266,7 @@ private data class CategorySlice(
 private data class CategorySource(
     val aggregate: CategoryAgg,
     val subCategories: List<SubCategoryShare>,
+    val sourceCategories: List<String>,
 )
 
 @Immutable
@@ -288,19 +312,19 @@ fun ReportScreen(
     tab: Int = 1,
     onTab: (Int) -> Unit = {},
     shareRequests: Flow<Unit> = emptyFlow(),
+    onOpenCategoryDetail: (ReportDetailTarget) -> Unit = {},
+    state: ReportScreenState? = null,
 ) {
-    var offset by rememberSaveable { mutableIntStateOf(0) }
-    var income by rememberSaveable { mutableStateOf(false) }
-    var subCategory by rememberSaveable { mutableStateOf(false) }
-    var detailSlice by remember { mutableStateOf<CategorySlice?>(null) }
-    var detailRange by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    val screenState = state ?: remember { ReportScreenState() }
+    val tabPreferences = screenState.tabPreferences
+    val currentPreferences = tabPreferences[tab] ?: ReportTabPreferences()
+    val offset = currentPreferences.offset
+    val income = currentPreferences.income
+    val subCategory = currentPreferences.subCategory
+    fun updatePreferences(transform: (ReportTabPreferences) -> ReportTabPreferences) {
+        tabPreferences[tab] = transform(tabPreferences[tab] ?: ReportTabPreferences())
+    }
     var linkedBarPoint by remember { mutableStateOf<TrendPoint?>(null) }
-    // 常驻组合、只切 show：外面用 detailSlice?.let { } 包起来的话，一关闭组件就被移出组合，
-    // OilDialog 接管的退场动画播不出来。留一份最后一次的切片给退场帧渲染。
-    var lastDetailSlice by remember { mutableStateOf<CategorySlice?>(null) }
-    LaunchedEffect(detailSlice) { if (detailSlice != null) lastDetailSlice = detailSlice }
-
-    LaunchedEffect(tab) { offset = 0 }
     val context = LocalContext.current
     // 报表口径跟随「预算起始日」：起始日非 1 时，「本月」= 起始日 ~ 次月前一日。
     // 折线、柱状、分类环图、明细列表全部走同一个 range，保证四张图数据范围一致。
@@ -308,6 +332,13 @@ fun ReportScreen(
     val currentRange = remember(tab, offset, startDay) {
         ReportRepository.periodRange(tab, offset, startDay)
     }
+    val queryKey = remember(tab, offset, income, startDay) {
+        ReportQueryKey(tab, offset, income, startDay)
+    }
+    val reportCache = screenState.reportCache
+    val lastLoadedByTab = screenState.lastLoadedByTab
+    val exactLoaded = reportCache[queryKey]
+    val loaded = exactLoaded ?: lastLoadedByTab[tab]
     val linkedRange = remember(tab, linkedBarPoint?.bucketKey) {
         barBucketRange(tab, linkedBarPoint?.bucketKey)
     }
@@ -334,20 +365,30 @@ fun ReportScreen(
     }
     LaunchedEffect(tab, offset, income) {
         linkedBarPoint = null
-        detailRange = null
     }
 
-    // null 表示「还没拿到第一份数据」。保留上一份直到新查询回来，
-    // 这样切周期时数字不会先掉到 0 再跳回来。
-    var loaded by remember { mutableStateOf<LoadedReport?>(null) }
-    LaunchedEffect(tab, offset, income, startDay) {
+    LaunchedEffect(startDay) {
+        if (screenState.initializedStartDay != startDay) {
+            reportCache.clear()
+            lastLoadedByTab.clear()
+            screenState.initializedStartDay = startDay
+        }
+    }
+    LaunchedEffect(queryKey) {
         // 首次进页面立刻查，不再无条件干等。
         // 之后周期/口径变化时等一小段，把「连点箭头」和「切 Tab 时 offset 归零」
         // 这类同一次交互里的多次状态变化合并成一次查询 —— 这是原先 delay(220)
         // 想做的事，但它连首屏也一起罚了 220ms。
-        if (loaded != null) delay(QUERY_DEBOUNCE_MS)
+        if (exactLoaded == null && lastLoadedByTab[queryKey.tab] != null) {
+            delay(QUERY_DEBOUNCE_MS)
+        }
         ReportRepository.observe(context, tab, offset, income, startDay).collect {
-            loaded = LoadedReport(tab, offset, income, it)
+            val report = LoadedReport(tab, offset, income, it)
+            reportCache.keys
+                .filter { key -> key.tab == queryKey.tab && key != queryKey }
+                .forEach(reportCache::remove)
+            reportCache[queryKey] = report
+            lastLoadedByTab[queryKey.tab] = report
         }
     }
 
@@ -374,6 +415,16 @@ fun ReportScreen(
     // 滚动位置放在 AnimatedContent 外面：放里面的话每次切周期都会新建一个
     // ScrollState，用户滚到一半换个月就弹回顶部。
     val reportScroll = rememberScrollState()
+    val tabScrollPositions = screenState.scrollPositions
+    LaunchedEffect(tab) {
+        reportScroll.scrollTo(tabScrollPositions[tab] ?: 0)
+    }
+    LaunchedEffect(tab, reportScroll) {
+        val ownerTab = tab
+        snapshotFlow { reportScroll.value }.drop(1).collect { value ->
+            tabScrollPositions[ownerTab] = value
+        }
+    }
     var shareDialogVisible by rememberSaveable { mutableStateOf(false) }
     var shareBusy by remember { mutableStateOf(false) }
     var captureMode by remember { mutableStateOf<ReportShareMode?>(null) }
@@ -504,9 +555,17 @@ fun ReportScreen(
                         PeriodRow(
                             periodLabel = frameData.periodLabel,
                             income = snapshot.income,
-                            onPrev = { offset += 1 },
-                            onNext = { if (offset > 0) offset -= 1 },
-                            onMode = { income = it },
+                            onPrev = {
+                                updatePreferences { it.copy(offset = it.offset + 1) }
+                            },
+                            onNext = {
+                                updatePreferences {
+                                    it.copy(offset = (it.offset - 1).coerceAtLeast(0))
+                                }
+                            },
+                            onMode = { selected ->
+                                updatePreferences { it.copy(income = selected) }
+                            },
                         )
                     }
                 }
@@ -573,7 +632,6 @@ fun ReportScreen(
                                 selectedBucketKey = linkedBarPoint?.bucketKey,
                                 onBarSelected = { point ->
                                     linkedBarPoint = point
-                                    detailRange = null
                                 },
                             )
                         }
@@ -587,12 +645,32 @@ fun ReportScreen(
                             data = compositionData,
                             income = snapshot.income,
                             subCategory = subCategory,
-                            onSubCategory = { subCategory = it },
+                            onSubCategory = { selected ->
+                                updatePreferences { it.copy(subCategory = selected) }
+                            },
                             selectionLabel = if (linkedCategories != null) linkedBarPoint?.label else null,
                             detailsEnabled = linkedBarPoint == null || linkedSnapshot != null,
-                            onOpenSlice = {
-                                detailRange = linkedRange ?: currentRange
-                                detailSlice = it
+                            onOpenSlice = { slice ->
+                                val range = linkedRange ?: currentRange
+                                onOpenCategoryDetail(
+                                    ReportDetailTarget(
+                                        primaryCategories = slice.sourceCategories
+                                            .ifEmpty { listOf(slice.name) },
+                                        title = slice.name,
+                                        initialSubCategory = slice.subCategoryName,
+                                        subCategoryOnly = slice.subCategoryOnly,
+                                        type = if (snapshot.income) "income" else "expense",
+                                        startMillis = range.first,
+                                        endMillis = range.second,
+                                        periodLabel = linkedBarPoint
+                                            ?.let { "${frameData.periodLabel} · ${it.label}" }
+                                            ?: frameData.periodLabel,
+                                        initialAmount = slice.amount,
+                                        initialCount = slice.count,
+                                        initialPercent = slice.percent,
+                                        mainCategoryPercent = slice.mainCategoryPercent,
+                                    ),
+                                )
                             },
                         )
                     }
@@ -603,16 +681,6 @@ fun ReportScreen(
                 Spacer(Modifier.height(8.dp))
             }
         }
-    }
-
-    lastDetailSlice?.let { slice ->
-        CategoryDetailDialog(
-            show = detailSlice != null,
-            slice = slice,
-            startMillis = (detailRange ?: currentRange).first,
-            endMillis = (detailRange ?: currentRange).second,
-            onDismiss = { detailSlice = null },
-        )
     }
 
     ReportShareDialog(
@@ -1368,11 +1436,6 @@ private fun DonutCard(
     onOpenSlice: (CategorySlice) -> Unit,
 ) {
     val dimens = LocalDimens.current
-    val expandMillis = rememberMotionDuration(160)
-    var expandedCategory by rememberSaveable(
-        subCategory,
-        data.categories.map { it.displayName },
-    ) { mutableStateOf<String?>(null) }
     ReportCard {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1404,12 +1467,7 @@ private fun DonutCard(
                         CategoryRow(
                             rank = index + 1,
                             slice = slice,
-                            expanded = expandedCategory == slice.name,
-                            motionMillis = expandMillis,
-                            detailEnabled = detailsEnabled && !subCategory,
-                            onToggle = {
-                                expandedCategory = if (expandedCategory == slice.name) null else slice.name
-                            },
+                            detailEnabled = detailsEnabled,
                             onOpen = { onOpenSlice(slice) },
                         )
                         if (index != sortedSlices.lastIndex) Spacer(Modifier.height(8.dp))
@@ -1535,24 +1593,13 @@ private fun DonutChart(slices: List<CategorySlice>, income: Boolean) {
 private fun CategoryRow(
     rank: Int,
     slice: CategorySlice,
-    expanded: Boolean,
-    motionMillis: Int,
     detailEnabled: Boolean,
     onOpen: () -> Unit,
-    onToggle: () -> Unit,
 ) {
     val dimens = LocalDimens.current
     val rowShape = RoundedCornerShape(dimens.radiusSmall)
     val interactionSource = remember { MutableInteractionSource() }
-    val arrowRotation = if (slice.hasSubCategories && expanded) 90f else 0f
-    val actionLabel = when {
-        slice.hasSubCategories && expanded -> "收起${slice.name}子分类"
-        slice.hasSubCategories -> "展开${slice.name}子分类"
-        else -> "查看${slice.name}分类明细"
-    }
-    val sortedSubCategories = remember(slice.subCategories) {
-        slice.subCategories.sortedByDescending { it.total }
-    }
+    val actionLabel = "查看${slice.displayName}分类明细"
     val summaryText = remember(slice.percent, slice.amount) {
         "%.2f%% · ¥ %,.2f".format(slice.percent, slice.amount)
     }
@@ -1569,14 +1616,11 @@ private fun CategoryRow(
                     indication = LocalIndication.current,
                     onClickLabel = actionLabel.takeIf { detailEnabled },
                 ) {
-                    if (slice.hasSubCategories) onToggle() else onOpen()
+                    onOpen()
                 }
                 .semantics {
                     if (detailEnabled) {
                         role = Role.Button
-                        if (slice.hasSubCategories) {
-                            stateDescription = if (expanded) "已展开" else "已折叠"
-                        }
                     }
                 }
                 .padding(vertical = dimens.gapSmall / 2),
@@ -1616,9 +1660,7 @@ private fun CategoryRow(
                     if (detailEnabled) {
                         ReportChevron(
                             tint = TextSecondary,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .rotate(arrowRotation),
+                            modifier = Modifier.size(14.dp),
                         )
                     } else {
                         Spacer(Modifier.width(14.dp))
@@ -1642,70 +1684,6 @@ private fun CategoryRow(
             }
         }
 
-        AnimatedVisibility(
-            visible = expanded && slice.hasSubCategories,
-            enter = expandVertically(tween(motionMillis), expandFrom = Alignment.Top) +
-                fadeIn(tween(motionMillis)),
-            exit = shrinkVertically(tween(motionMillis), shrinkTowards = Alignment.Top) +
-                fadeOut(tween(motionMillis)),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = dimens.cardPadding, top = dimens.gapSmall),
-            ) {
-                sortedSubCategories.forEach { child ->
-                    SubCategoryRow(child)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = LocalIndication.current,
-                            onClickLabel = "查看${slice.name}分类明细",
-                        ) { onOpen() }
-                        .padding(vertical = dimens.gap),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OilText(
-                        text = "查看分类明细",
-                        style = OilTheme.typography.caption.copy(color = AccentBlue),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SubCategoryRow(share: SubCategoryShare) {
-    val dimens = LocalDimens.current
-    val amountText = remember(share.percent, share.total, share.count) {
-        "%.2f%% · ¥ %,.2f · %d笔".format(share.percent, share.total, share.count)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = dimens.gapSmall),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OilText(
-            text = share.name?.takeIf { it.isNotBlank() } ?: "未分类",
-            style = OilTheme.typography.caption.copy(color = TextSecondary),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        OilText(
-            text = amountText,
-            style = OilTheme.typography.label.copy(
-                color = TextSecondary,
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-            ),
-        )
     }
 }
 
@@ -1776,7 +1754,7 @@ private fun categorySlicesFromBreakdowns(
 }
 
 /** 主分类模式保留 Top6 + 其他逻辑，同时把子分类挂到对应主分类。 */
-private fun toMainCategorySlices(aggregate: ReportAggregate): List<CategorySlice> {
+internal fun toMainCategorySlices(aggregate: ReportAggregate): List<CategorySlice> {
     val total = aggregate.categories.sumOf { it.total }.coerceAtLeast(0.0001)
     val breakdowns = aggregate.categoryBreakdowns.associateBy { it.name }
     val sources = aggregate.categories.take(6)
@@ -1800,6 +1778,8 @@ private fun toMainCategorySlices(aggregate: ReportAggregate): List<CategorySlice
                     existing.subCategories + tailSources.flatMap { it.subCategories },
                     mergedTotal,
                 ),
+                sourceCategories = (existing.sourceCategories +
+                    tailSources.flatMap { it.sourceCategories }).distinct(),
             )
         } else {
             sources += CategorySource(
@@ -1812,6 +1792,7 @@ private fun toMainCategorySlices(aggregate: ReportAggregate): List<CategorySlice
                     tailSources.flatMap { it.subCategories },
                     tailAmount,
                 ),
+                sourceCategories = tailSources.flatMap { it.sourceCategories }.distinct(),
             )
         }
     }
@@ -1827,28 +1808,34 @@ private fun toMainCategorySlices(aggregate: ReportAggregate): List<CategorySlice
             count = category.count,
             percent = (category.total / total * 100f).toFloat(),
             subCategories = source.subCategories,
+            sourceCategories = source.sourceCategories,
         )
     }
 }
 
 /** 子分类模式把所有真实非空子分类展平，并用全量分类总额重算占比。 */
-private fun toSubCategorySlices(aggregate: ReportAggregate): List<CategorySlice> {
+internal fun toSubCategorySlices(aggregate: ReportAggregate): List<CategorySlice> {
     if (aggregate.categoryBreakdowns.none { it.hasSubCategories }) return emptyList()
     val rows = aggregate.categoryBreakdowns.flatMap { breakdown ->
         breakdown.subCategories.map { child -> breakdown to child }
     }
     val total = rows.sumOf { it.second.total }.coerceAtLeast(0.0001)
+    val mainTotal = aggregate.categories.sumOf { it.total }.coerceAtLeast(0.0001)
     val usedColors = mutableListOf<Color>()
     return rows.map { (breakdown, child) ->
         val childName = child.name?.takeIf { it.isNotBlank() } ?: "未分类"
         CategorySlice(
             name = breakdown.name.ifBlank { "其他" },
             displayName = "${breakdown.name.ifBlank { "其他" }} · $childName",
-            emoji = categoryEmoji(breakdown.name),
+            emoji = CategoryStore.subCategoryEmoji(childName),
             color = allocateCategoryColor(breakdown.name, usedColors),
             amount = child.total,
             count = child.count,
             percent = (child.total / total * 100f).toFloat(),
+            mainCategoryPercent = (breakdown.total / mainTotal * 100f).toFloat(),
+            sourceCategories = listOf(breakdown.name.ifBlank { "其他" }),
+            subCategoryName = child.name?.takeIf { it.isNotBlank() },
+            subCategoryOnly = true,
         )
     }.sortedByDescending { it.amount }
 }
@@ -1864,7 +1851,11 @@ private fun categorySource(
             emptyList()
         }
     }
-    return CategorySource(category, children)
+    return CategorySource(
+        aggregate = category,
+        subCategories = children,
+        sourceCategories = listOf(category.name.ifBlank { "其他" }),
+    )
 }
 
 private fun mergeSubCategories(
@@ -1944,146 +1935,6 @@ private fun categoryColor(category: String): Color = when (category) {
     else -> CurrentColors.chart5
 }
 
-@Composable
-private fun CategoryDetailDialog(
-    show: Boolean,
-    slice: CategorySlice,
-    startMillis: Long,
-    endMillis: Long,
-    onDismiss: () -> Unit,
-) {
-    val context = LocalContext.current
-    val entries by produceState<List<LedgerEntry>>(
-        initialValue = emptyList(),
-        slice.name,
-        startMillis,
-        endMillis,
-    ) {
-        LedgerRepository.search(
-            context,
-            minAmount = 0.0,
-            maxAmount = Double.MAX_VALUE,
-            start = startMillis,
-            end = endMillis,
-            type = "",
-            categories = listOf(slice.name),
-            keyword = "",
-            limit = 300,
-        ).collect { value = it.filterNot(LedgerEntry::isTransfer) }
-    }
-    val maxListHeight = with(LocalDensity.current) {
-        LocalWindowInfo.current.containerSize.height.toDp() * 0.5f
-    }
-    OilDialog(
-        show = show,
-        title = "${slice.emoji} ${slice.name} 明细",
-        summary = "%.2f%% · ¥ %,.2f · %d笔".format(slice.percent, slice.amount, slice.count),
-        maxWidth = 640.dp,
-        outsideMargin = DpSize(8.dp, 12.dp),
-        insideMargin = DpSize(16.dp, 16.dp),
-        onDismissRequest = onDismiss,
-    ) {
-        Box(modifier = Modifier.fillMaxWidth().heightIn(max = maxListHeight)) {
-            if (entries.isEmpty()) {
-                OilText(
-                    text = "该分类在此期间没有账目",
-                    style = OilTheme.typography.body,
-                    color = TextSecondary,
-                    modifier = Modifier.padding(vertical = 8.dp),
-                )
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 4.dp),
-                ) {
-                    // key 必须用账单主键：用下标做 key 时，列表复用会把旧行的
-                    // remember 状态（滚动位置、动画进度）套到另一条账目上，
-                    // 表现为"滚一下就串数据"。entries 里同一 id 唯一（Room 主键）。
-                    items(
-                        count = entries.size,
-                        key = { entries[it].id },
-                        contentType = { "detail" },
-                    ) { i ->
-                        DetailEntryRow(entries[i])
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        OilButton(
-            text = "关闭",
-            onClick = onDismiss,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-private fun DetailEntryRow(entry: LedgerEntry) {
-    val note = remember(entry.note) { normalizeDetailNote(entry.note) }
-    val title = remember(entry.note, entry.category) {
-        formatLedgerEntryTitle(entry.note, entry.category)
-    }
-    val showRawNote = remember(title, note, entry.category) {
-        title == entry.category &&
-            note.isNotBlank() &&
-            note != entry.category &&
-            !isBankDetailNote(note)
-    }
-    val detailTime = remember(entry.time, entry.timeMillis) { detailTimeLabel(entry) }
-    val detailLine = remember(entry.category, entry.subCategory, note, showRawNote, detailTime) {
-        if (showRawNote) {
-            "$note · $detailTime"
-        } else {
-            "${formatCategoryLabel(entry.category, entry.subCategory)} · $detailTime"
-        }
-    }
-    val amountText = remember(entry.amount, entry.type) {
-        val sign = when (entry.type) {
-            "income" -> "+"
-            "other" -> ""
-            else -> "-"
-        }
-        sign + "¥" + "%,.2f".format(entry.amount)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(CurrentColors.surfaceVariant)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            OilText(
-                text = title,
-                style = OilTheme.typography.body,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            OilText(
-                text = detailLine,
-                style = OilTheme.typography.label,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        OilText(
-            text = amountText,
-            style = OilTheme.typography.listAmount,
-            color = if (entry.type == "income") CurrentColors.income else TextPrimary,
-        )
-    }
-}
-
-private fun detailTimeLabel(entry: LedgerEntry): String =
-    if (entry.timeMillis > 0) AppDateFormats.format(entry.timeMillis, AppDateFormats.dashMonthDayTime)
-    else entry.time
-
 private val detailNoteSpaceRegex = Regex("\\s+")
 private val bankEnvelopeRegex = Regex("""^[【\[]?[^】\]]{1,20}(?:银行|信用社)[】\]]?\s*""")
 private val accountRegex = Regex("""您(?:的)?账户\s*[\d*]+\s*""")
@@ -2139,7 +1990,7 @@ internal fun formatLedgerEntryTitle(note: String, fallbackCategory: String): Str
         ?: fallbackCategory
 }
 
-private fun normalizeDetailNote(note: String): String =
+internal fun normalizeDetailNote(note: String): String =
     note.replace(detailNoteSpaceRegex, " ").trim()
 
 private fun extractMerchant(note: String): String? {
@@ -2182,7 +2033,7 @@ private fun isPlausibleMerchant(value: String): Boolean {
         merchant !in meaninglessDetailTitles
 }
 
-private fun isBankDetailNote(note: String): Boolean =
+internal fun isBankDetailNote(note: String): Boolean =
     bankEnvelopeRegex.containsMatchIn(note) ||
         accountRegex.containsMatchIn(note) ||
         transactionNoiseRegex.containsMatchIn(note)

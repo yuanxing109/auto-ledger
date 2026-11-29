@@ -74,7 +74,6 @@ import com.eta.autoledger.ui.components.OilChoiceChip
 import com.eta.autoledger.ui.components.OilIconButton
 import com.eta.autoledger.ui.components.OilTextField
 import com.eta.autoledger.ui.components.OilTopBar
-import com.eta.autoledger.ui.components.EntryEditDialog
 import com.eta.autoledger.ui.components.drawOilRowSurface
 import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.data.LedgerRepository
@@ -102,7 +101,10 @@ import kotlin.math.abs
  * 在 Room 里只能靠 CASE WHEN 硬凑，可读性太差。
  */
 @Composable
-fun SearchScreen(onClose: () -> Unit) {
+fun SearchScreen(
+    onClose: () -> Unit,
+    onEditEntry: (LedgerEntry) -> Unit = {},
+) {
     val context = LocalContext.current
 
     var keyword by rememberSaveable { mutableStateOf("") }
@@ -114,8 +116,6 @@ fun SearchScreen(onClose: () -> Unit) {
     var maxAmount by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableIntStateOf(0) }
     var showFilter by remember { mutableStateOf(false) }
-    // 点开的结果项：与首页共用同一个编辑弹窗（EntryEditDialog）
-    var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
 
@@ -388,7 +388,7 @@ fun SearchScreen(onClose: () -> Unit) {
                         Box(modifier = Modifier.animateItem()) {
                             ResultRow(
                                 entry = entry,
-                                onClick = { editingEntry = entry },
+                                onClick = { onEditEntry(entry) },
                                 onLongClick = {
                                     // 长按即删，配「撤销」——比先进弹窗再点删除少两步
                                     scope.launch {
@@ -416,57 +416,6 @@ fun SearchScreen(onClose: () -> Unit) {
                 }
             }
         }
-    }
-
-    // 点开一条结果 → 与首页一模一样的编辑弹窗；保存/删除都直接落库，
-    // 结果集是 Room Flow，改完自己就刷新（不需要手动重建 resultsFlow）。
-    // 常驻组合、只切 show：编辑弹窗的退场动画才能播完（外面用 editingEntry?.let 包起来会瞬消）。
-    var lastEditing by remember { mutableStateOf<LedgerEntry?>(null) }
-    LaunchedEffect(editingEntry) { if (editingEntry != null) lastEditing = editingEntry }
-    lastEditing?.let { entry ->
-        EntryEditDialog(
-            show = editingEntry != null,
-            entry = entry,
-            onDismiss = { editingEntry = null },
-            onSave = { amount, category, note ->
-                val updated = entry.copy(
-                    amount = amount,
-                    category = category,
-                    note = note,
-                    isTransfer = false,
-                    transferPairId = null,
-                )
-                editingEntry = null
-                scope.launch {
-                    LedgerRepository.update(context, updated)
-                    snackbar.show("已更新")
-                }
-            },
-            onReleaseTransfer = entry.transferPairId?.let { pairId ->
-                {
-                    editingEntry = null
-                    scope.launch {
-                        val released = runCatching {
-                            LedgerRepository.releaseTransferPair(context, pairId)
-                        }.getOrNull()
-                        if (released != null && released > 0) {
-                            snackbar.show("已解除内部转账合并")
-                        }
-                    }
-                }
-            },
-            onDelete = {
-                val removed = entry
-                editingEntry = null
-                scope.launch {
-                    // 先等删除落库再弹撤销，否则撤销的 insert 会被 id 冲突 IGNORE 掉
-                    val snapshot = LedgerRepository.delete(context, removed.id)
-                    if (snackbar.showUndo("已删除")) {
-                        LedgerRepository.restore(context, snapshot ?: removed)
-                    }
-                }
-            },
-        )
     }
 
     // 常驻组合、只切 show：外面用 if (showFilter) 包起来的话，一点「应用」组件就被移出组合，
@@ -525,9 +474,10 @@ private val SORT_LABELS = listOf(
 /** 「全部」类型下列出三类分类的并集。 */
 private fun catsOf(context: Context, type: String): List<String> =
     if (type.isEmpty()) {
-        (CategoryStore.names(context, 0) + CategoryStore.names(context, 1) + CategoryStore.names(context, 2)).distinct()
+        (CategoryStore.manualNames(context, 0) + CategoryStore.manualNames(context, 1) +
+            CategoryStore.manualNames(context, 2)).distinct()
     } else {
-        CategoryStore.names(context, typeIndex(type))
+        CategoryStore.manualNames(context, typeIndex(type))
     }
 
 private fun typeIndex(type: String): Int = when (type) {
@@ -754,7 +704,8 @@ private fun FilterSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val cats = remember(type) { catsOf(context, type) }
+    val categoryRevision by CategoryStore.revision.collectAsStateWithLifecycle()
+    val cats = remember(type, categoryRevision) { catsOf(context, type) }
     var preview by remember { mutableStateOf<Int?>(null) }
     var showCategories by rememberSaveable { mutableStateOf(categories.isNotEmpty()) }
     var showAmountAndSort by rememberSaveable { mutableStateOf(minAmount.isNotBlank() || maxAmount.isNotBlank() || sort != 0) }

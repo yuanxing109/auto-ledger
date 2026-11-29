@@ -12,6 +12,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.eta.autoledger.data.CategoryStore
 import com.eta.autoledger.data.LedgerRepository
 import com.eta.autoledger.ui.LedgerTheme
@@ -55,6 +58,7 @@ import com.eta.autoledger.ui.components.OilIconBadge
 import com.eta.autoledger.ui.components.OilTextField
 import com.eta.autoledger.ui.components.OilButton
 import com.eta.autoledger.ui.components.OilButtonVariant
+import com.eta.autoledger.ui.components.OilChoiceChip
 import com.eta.autoledger.ui.theme.LedgerDimens
 import com.eta.autoledger.ui.window.LocalSnackbar
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +69,13 @@ private data class ManagedCategory(
     val name: String,
     val color: Color,
     val emoji: String,
+    val isSystem: Boolean = false,
+)
+
+private data class PrimaryCategoryTarget(
+    val sessionId: Int,
+    val typeIndex: Int,
+    val oldName: String?,
 )
 
 private data class SubCategoryTarget(
@@ -88,10 +99,11 @@ internal fun LedgerCategoriesPage() {
     val context = LocalContext.current
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
+    val storeRevision by CategoryStore.revision.collectAsStateWithLifecycle()
 
-    val expense = remember { CategoryStore.expense.map(::managedCategory) }
-    val income = remember { CategoryStore.income.map(::managedCategory) }
-    val other = remember { CategoryStore.other.map(::managedCategory) }
+    val expense = remember(storeRevision, context) { managedCategories(context, 0) }
+    val income = remember(storeRevision, context) { managedCategories(context, 1) }
+    val other = remember(storeRevision, context) { managedCategories(context, 2) }
 
     var selectedCategory by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var lastSelectedCategory by remember { mutableStateOf<Pair<Int, String>?>(null) }
@@ -109,6 +121,16 @@ internal fun LedgerCategoriesPage() {
     var deleteBusy by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<String?>(null) }
 
+    var primaryTarget by remember { mutableStateOf<PrimaryCategoryTarget?>(null) }
+    var lastPrimaryTarget by remember { mutableStateOf<PrimaryCategoryTarget?>(null) }
+    var primarySession by remember { mutableIntStateOf(0) }
+    var primaryBusy by remember { mutableStateOf(false) }
+    var primaryError by remember { mutableStateOf<String?>(null) }
+
+    var primaryDeleteTarget by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var lastPrimaryDeleteTarget by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var primaryDeleteDestination by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(selectedCategory) {
         if (selectedCategory != null) lastSelectedCategory = selectedCategory
     }
@@ -117,6 +139,12 @@ internal fun LedgerCategoriesPage() {
     }
     LaunchedEffect(deleteRequest) {
         if (deleteRequest != null) lastDeleteRequest = deleteRequest
+    }
+    LaunchedEffect(primaryTarget) {
+        if (primaryTarget != null) lastPrimaryTarget = primaryTarget
+    }
+    LaunchedEffect(primaryDeleteTarget) {
+        if (primaryDeleteTarget != null) lastPrimaryDeleteTarget = primaryDeleteTarget
     }
 
     fun closeEditor() {
@@ -131,11 +159,44 @@ internal fun LedgerCategoriesPage() {
         deleteError = null
     }
 
+    fun closePrimaryEditor() {
+        primaryTarget = null
+        primaryBusy = false
+        primaryError = null
+    }
+
     OilSettingsPageColumn {
-        OilHintText("一级分类已锁定。点击分类可管理二级子分类。")
-        CategorySection("支出管理", expense, onManage = { selectedCategory = 0 to it })
-        CategorySection("收入管理", income, onManage = { selectedCategory = 1 to it })
-        CategorySection("其他管理", other, onManage = { selectedCategory = 2 to it })
+        OilHintText("系统分类不可修改。点击分类管理子分类，也可以新增自定义分类。")
+        CategorySection(
+            "支出管理",
+            expense,
+            onManage = { selectedCategory = 0 to it },
+            onAdd = {
+                primaryError = null
+                primarySession++
+                primaryTarget = PrimaryCategoryTarget(primarySession, 0, null)
+            },
+        )
+        CategorySection(
+            "收入管理",
+            income,
+            onManage = { selectedCategory = 1 to it },
+            onAdd = {
+                primaryError = null
+                primarySession++
+                primaryTarget = PrimaryCategoryTarget(primarySession, 1, null)
+            },
+        )
+        CategorySection(
+            "其他管理",
+            other,
+            onManage = { selectedCategory = 2 to it },
+            onAdd = {
+                primaryError = null
+                primarySession++
+                primaryTarget = PrimaryCategoryTarget(primarySession, 2, null)
+            },
+        )
     }
 
     lastSelectedCategory?.let { (typeIndex, category) ->
@@ -154,6 +215,158 @@ internal fun LedgerCategoriesPage() {
                 editorError = null
                 editorSession++
                 editorTarget = SubCategoryTarget(editorSession, typeIndex, category, name)
+            },
+            onEditPrimary = {
+                primaryError = null
+                primarySession++
+                primaryTarget = PrimaryCategoryTarget(primarySession, typeIndex, category)
+            },
+            onDeletePrimary = {
+                val targets = CategoryStore.defaults(typeIndex).filterNot { it == category }
+                primaryDeleteDestination = targets.firstOrNull { it == "其他" } ?: targets.firstOrNull()
+                primaryDeleteTarget = typeIndex to category
+            },
+        )
+    }
+
+    lastPrimaryTarget?.let { target ->
+        PrimaryCategoryEditorDialog(
+            show = primaryTarget != null,
+            target = target,
+            busy = primaryBusy,
+            error = primaryError,
+            onClearError = { primaryError = null },
+            onDismiss = { if (!primaryBusy) closePrimaryEditor() },
+            onSave = { rawName ->
+                val value = CategoryStore.normalizePrimaryCategoryName(rawName)
+                when {
+                    value == null -> primaryError = "请输入分类名称"
+                    target.oldName == value -> closePrimaryEditor()
+                    else -> {
+                        val validation = CategoryStore.primaryCategoryValidationError(
+                            context,
+                            target.typeIndex,
+                            value,
+                            target.oldName,
+                        )
+                        if (validation != null) {
+                            primaryError = validation
+                        } else if (target.oldName == null) {
+                            if (CategoryStore.addPrimaryCategory(context, target.typeIndex, value)) {
+                                detailRevision++
+                                closePrimaryEditor()
+                                scope.launch { snackbar.show("分类已保存：$value") }
+                            } else {
+                                primaryError = "保存失败，请稍后重试"
+                            }
+                        } else {
+                            val oldName = target.oldName
+                            primaryBusy = true
+                            scope.launch {
+                                val renamed = CategoryStore.renamePrimaryCategory(
+                                    context,
+                                    target.typeIndex,
+                                    oldName,
+                                    value,
+                                )
+                                if (!renamed) {
+                                    primaryBusy = false
+                                    primaryError = "重命名失败，请稍后重试"
+                                    return@launch
+                                }
+                                val moved = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        LedgerRepository.movePrimaryCategoryBills(
+                                            context = context,
+                                            type = typeValue(target.typeIndex),
+                                            source = oldName,
+                                            target = value,
+                                        )
+                                    }
+                                }
+                                if (moved.isSuccess) {
+                                    detailRevision++
+                                    if (selectedCategory == (target.typeIndex to oldName)) {
+                                        selectedCategory = target.typeIndex to value
+                                    }
+                                    closePrimaryEditor()
+                                    snackbar.show("已重命名，并同步历史账单")
+                                } else {
+                                    CategoryStore.renamePrimaryCategory(
+                                        context,
+                                        target.typeIndex,
+                                        value,
+                                        oldName,
+                                    )
+                                    primaryBusy = false
+                                    primaryError = "历史账单同步失败，请稍后重试"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    lastPrimaryDeleteTarget?.let { (typeIndex, category) ->
+        val targetCategories = CategoryStore.defaults(typeIndex).filterNot { it == category }
+        val fallbackCategory = primaryDeleteDestination
+            ?.takeIf { it in targetCategories }
+            ?: targetCategories.firstOrNull { it == "其他" }
+            ?: targetCategories.firstOrNull()
+            ?: CategoryStore.defaults(typeIndex).first()
+        PrimaryCategoryDeleteDialog(
+            show = primaryDeleteTarget != null,
+            category = category,
+            fallbackCategory = fallbackCategory,
+            targets = targetCategories,
+            onTarget = { primaryDeleteDestination = it },
+            busy = primaryBusy,
+            onDismiss = {
+                if (!primaryBusy) {
+                    primaryDeleteTarget = null
+                    primaryDeleteDestination = null
+                }
+            },
+            onConfirm = {
+                if (!primaryBusy) {
+                    primaryBusy = true
+                    scope.launch {
+                        val children = CategoryStore.subCategories(context, typeIndex, category)
+                        val deleted = CategoryStore.deletePrimaryCategory(context, typeIndex, category)
+                        if (!deleted) {
+                            primaryBusy = false
+                            snackbar.show("删除失败，请稍后重试")
+                            return@launch
+                        }
+                        val moved = withContext(Dispatchers.IO) {
+                            runCatching {
+                                LedgerRepository.movePrimaryCategoryToFallbackBills(
+                                    context = context,
+                                    type = typeValue(typeIndex),
+                                    source = category,
+                                    target = fallbackCategory,
+                                )
+                            }
+                        }
+                        if (moved.isSuccess) {
+                            detailRevision++
+                            selectedCategory = null
+                            primaryDeleteTarget = null
+                            primaryDeleteDestination = null
+                            primaryBusy = false
+                            snackbar.show("已删除分类，${moved.getOrDefault(0)} 笔账目迁移至 $fallbackCategory")
+                        } else {
+                            CategoryStore.addPrimaryCategory(context, typeIndex, category)
+                            children.forEach { child ->
+                                CategoryStore.addSubCategory(context, typeIndex, category, child)
+                            }
+                            primaryBusy = false
+                            snackbar.show("迁移失败，已恢复分类定义")
+                        }
+                    }
+                }
             },
         )
     }
@@ -376,10 +589,16 @@ internal fun LedgerCategoriesPage() {
     }
 }
 
-private fun managedCategory(name: String) = ManagedCategory(
+private fun managedCategories(context: android.content.Context, typeIndex: Int): List<ManagedCategory> =
+    CategoryStore.manualNames(context, typeIndex).map { name ->
+        managedCategory(name, CategoryStore.isSystemPrimary(typeIndex, name))
+    }
+
+private fun managedCategory(name: String, isSystem: Boolean) = ManagedCategory(
     name = name,
     color = CategoryStore.color(name),
     emoji = CategoryStore.emoji(name),
+    isSystem = isSystem,
 )
 
 private fun typeValue(typeIndex: Int): String = when (typeIndex) {
@@ -393,7 +612,14 @@ private fun CategorySection(
     title: String,
     items: List<ManagedCategory>,
     onManage: (String) -> Unit,
+    onAdd: () -> Unit,
 ) {
+    val cells = items + ManagedCategory(
+        name = "添加",
+        color = OilTheme.colors.accent,
+        emoji = "+",
+        isSystem = false,
+    )
     OilText(
         text = title,
         style = OilTheme.typography.bodyStrong,
@@ -407,18 +633,20 @@ private fun CategorySection(
                 vertical = LocalDimens.current.gap,
             ),
         ) {
-            items.chunked(5).forEachIndexed { rowIndex, rowItems ->
+            cells.chunked(5).forEachIndexed { rowIndex, rowItems ->
                 Row(modifier = Modifier.fillMaxWidth()) {
                     rowItems.forEach { item ->
                         PrimaryCategoryCell(
                             item = item,
-                            onClick = { onManage(item.name) },
+                            onClick = {
+                                if (item.name == "添加") onAdd() else onManage(item.name)
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
                     repeat(5 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                 }
-                if (rowIndex != items.chunked(5).lastIndex) {
+                if (rowIndex != cells.chunked(5).lastIndex) {
                     Spacer(Modifier.height(LocalDimens.current.gap))
                 }
             }
@@ -446,13 +674,21 @@ private fun PrimaryCategoryCell(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         OilIconBadge(size = LedgerDimens.minTouch, borderColor = item.color) {
-            OilText(text = item.emoji, style = OilTheme.typography.bodyStrong)
+            OilText(
+                text = item.emoji,
+                style = OilTheme.typography.bodyStrong,
+                color = if (item.name == "添加") OilTheme.colors.accent else OilTheme.colors.ink,
+            )
         }
         Spacer(Modifier.height(LedgerDimens.xs))
         OilText(
             text = item.name,
             style = OilTheme.typography.caption,
-            color = OilTheme.colors.inkMuted,
+            color = if (item.name == "添加" || !item.isSystem) {
+                OilTheme.colors.accent
+            } else {
+                OilTheme.colors.inkMuted
+            },
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -469,6 +705,8 @@ private fun CategoryDetailSheet(
     onDismiss: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (String) -> Unit,
+    onEditPrimary: () -> Unit,
+    onDeletePrimary: () -> Unit,
 ) {
     val context = LocalContext.current
     val dimens = LocalDimens.current
@@ -477,6 +715,7 @@ private fun CategoryDetailSheet(
     val subCategories = remember(context, typeIndex, category, revision) {
         CategoryStore.subCategories(context, typeIndex, category)
     }
+    val isSystemPrimary = CategoryStore.isSystemPrimary(typeIndex, category)
     val shape = RoundedCornerShape(topStart = dimens.radiusSheet, topEnd = dimens.radiusSheet)
 
     OilDialog(
@@ -508,7 +747,11 @@ private fun CategoryDetailSheet(
                     OilText(text = category, style = OilTheme.typography.sectionTitle, color = OilTheme.colors.ink)
                     Spacer(Modifier.height(dimens.gapSmall))
                     OilText(
-                        text = "温馨提示 | 默认一级分类无法编辑与删除",
+                        text = if (isSystemPrimary) {
+                            "系统一级分类不可修改，可添加用户子分类"
+                        } else {
+                            "用户自定义一级分类，可重命名或删除"
+                        },
                         style = OilTheme.typography.caption,
                         color = OilTheme.colors.inkMuted,
                         textAlign = TextAlign.Center,
@@ -536,6 +779,24 @@ private fun CategoryDetailSheet(
                 }
             }
 
+            if (!isSystemPrimary) {
+                Spacer(Modifier.height(dimens.cardPadding))
+                Row(horizontalArrangement = Arrangement.spacedBy(dimens.gap)) {
+                    OilButton(
+                        text = "重命名主分类",
+                        onClick = onEditPrimary,
+                        modifier = Modifier.weight(1f),
+                        variant = OilButtonVariant.Secondary,
+                    )
+                    OilButton(
+                        text = "删除主分类",
+                        onClick = onDeletePrimary,
+                        modifier = Modifier.weight(1f),
+                        variant = OilButtonVariant.Danger,
+                    )
+                }
+            }
+
             Spacer(Modifier.height(dimens.cardPadding))
             Box(
                 modifier = Modifier
@@ -553,7 +814,7 @@ private fun CategoryDetailSheet(
                 )
                 Spacer(Modifier.width(dimens.gapSmall))
                 OilText(
-                    text = "点击管理，可重命名或删除",
+                    text = if (isSystemPrimary) "默认项只读，用户新增项可管理" else "点击管理用户子分类",
                     style = OilTheme.typography.caption,
                     color = OilTheme.colors.inkMuted,
                 )
@@ -570,9 +831,9 @@ private fun CategoryDetailSheet(
             }
 
             SubCategoryGrid(
+                typeIndex = typeIndex,
                 category = category,
                 color = color,
-                emoji = emoji,
                 names = subCategories,
                 onAdd = onAdd,
                 onEdit = onEdit,
@@ -583,9 +844,9 @@ private fun CategoryDetailSheet(
 
 @Composable
 private fun SubCategoryGrid(
+    typeIndex: Int,
     category: String,
     color: Color,
-    emoji: String,
     names: List<String>,
     onAdd: () -> Unit,
     onEdit: (String) -> Unit,
@@ -599,8 +860,9 @@ private fun SubCategoryGrid(
                     SubCategoryCell(
                         category = category,
                         name = name,
+                        editable = name == null || CategoryStore.isCustomSubCategory(typeIndex, category, name),
                         color = color,
-                        emoji = emoji,
+                        emoji = name?.let(CategoryStore::subCategoryEmoji).orEmpty(),
                         onClick = { if (name == null) onAdd() else onEdit(name) },
                         modifier = Modifier.weight(1f),
                     )
@@ -618,6 +880,7 @@ private fun SubCategoryGrid(
 private fun SubCategoryCell(
     category: String,
     name: String?,
+    editable: Boolean,
     color: Color,
     emoji: String,
     onClick: () -> Unit,
@@ -632,6 +895,7 @@ private fun SubCategoryCell(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = LocalIndication.current,
                 role = Role.Button,
+                enabled = editable,
                 onClick = onClick,
             )
             .padding(vertical = dimens.gapSmall),
@@ -656,11 +920,132 @@ private fun SubCategoryCell(
         OilText(
             text = name ?: "添加",
             style = OilTheme.typography.caption,
-            color = OilTheme.colors.inkMuted,
+            color = if (editable) OilTheme.colors.inkMuted else OilTheme.colors.inkFaint,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun PrimaryCategoryEditorDialog(
+    show: Boolean,
+    target: PrimaryCategoryTarget,
+    busy: Boolean,
+    error: String?,
+    onClearError: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    val dimens = LocalDimens.current
+    var name by remember(target.sessionId) { mutableStateOf(target.oldName.orEmpty()) }
+    var localError by remember(target.sessionId) { mutableStateOf<String?>(null) }
+    val shownError = localError ?: error
+
+    OilDialog(
+        show = show,
+        dismissEnabled = !busy,
+        title = if (target.oldName == null) "添加主分类" else "重命名主分类",
+        summary = when (target.typeIndex) {
+            1 -> "收入分类"
+            2 -> "其他分类"
+            else -> "支出分类"
+        },
+        outsideMargin = DpSize(dimens.pagePadding, dimens.cardPadding),
+        panelColor = OilTheme.colors.surface,
+        onDismissRequest = onDismiss,
+    ) {
+        OilTextField(
+            value = name,
+            onValueChange = {
+                name = it
+                localError = null
+                onClearError()
+            },
+            placeholder = "输入主分类名称",
+            supportingText = shownError,
+            isError = shownError != null,
+            enabled = !busy,
+            singleLine = true,
+        )
+        Spacer(Modifier.height(dimens.cardPadding))
+        Row(horizontalArrangement = Arrangement.spacedBy(dimens.gap)) {
+            DialogAction(
+                label = "取消",
+                variant = OilButtonVariant.Secondary,
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                onClick = onDismiss,
+            )
+            DialogAction(
+                label = if (busy) "处理中…" else "保存",
+                variant = OilButtonVariant.Primary,
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    if (name.isBlank()) localError = "请输入分类名称" else onSave(name)
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PrimaryCategoryDeleteDialog(
+    show: Boolean,
+    category: String,
+    fallbackCategory: String,
+    targets: List<String>,
+    onTarget: (String) -> Unit,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val dimens = LocalDimens.current
+    OilDialog(
+        show = show,
+        dismissEnabled = !busy,
+        title = "删除主分类？",
+        summary = "删除“$category”后，相关账目会迁移至“$fallbackCategory”，用户子分类将清空。",
+        outsideMargin = DpSize(dimens.pagePadding, dimens.cardPadding),
+        panelColor = OilTheme.colors.surface,
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(dimens.gapSmall),
+                verticalArrangement = Arrangement.spacedBy(dimens.gapSmall),
+            ) {
+                targets.forEach { target ->
+                    OilChoiceChip(
+                        text = target,
+                        selected = target == fallbackCategory,
+                        onClick = { onTarget(target) },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(dimens.cardPadding))
+        Row(horizontalArrangement = Arrangement.spacedBy(dimens.gap)) {
+            DialogAction(
+                label = "取消",
+                variant = OilButtonVariant.Secondary,
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                onClick = onDismiss,
+            )
+            DialogAction(
+                label = if (busy) "删除中…" else "删除分类",
+                variant = OilButtonVariant.Danger,
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                onClick = onConfirm,
+            )
+        }
     }
 }
 

@@ -2,6 +2,7 @@ package com.eta.autoledger.ui.model
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import com.eta.autoledger.data.CategoryStore
 import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.data.LedgerRepository
 import com.eta.autoledger.ui.LedgerTheme
@@ -160,7 +161,11 @@ fun LedgerEntry.toEntryUi(): EntryUi {
     return EntryUi(
         ledger = this,
         category = if (isTransfer) "转账" else category.ifBlank { "其他" },
-        emoji = if (isTransfer) "💸" else categoryEmoji(category),
+        emoji = when {
+            isTransfer -> "💸"
+            !subCategory.isNullOrBlank() -> CategoryStore.subCategoryEmoji(subCategory)
+            else -> categoryEmoji(category)
+        },
         categoryColor = if (isTransfer) LedgerTheme.accent else categoryColor(category),
         source = source.ifBlank { "自动记账" },
         sourceColor = sourceColor(source),

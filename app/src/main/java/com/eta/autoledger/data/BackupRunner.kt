@@ -119,7 +119,9 @@ object BackupRunner {
             val daily = WebDavClient.list(target)
                 .filter { it.startsWith("autoledger-backup-") && it.endsWith(".json") }
                 .sortedDescending()
-            daily.drop(KEEP_DAILY).forEach { WebDavClient.delete(target, it) }
+            daily.drop(KEEP_DAILY).forEach { name ->
+                runCatching { WebDavClient.delete(target, name) }
+            }
         }
     }
 }

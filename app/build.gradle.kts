@@ -118,6 +118,8 @@ dependencies {
     implementation("androidx.room:room-runtime:2.8.5")
     implementation("androidx.room:room-ktx:2.8.5")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
+    // WebDAV 的 MKCOL / PROPFIND 是自定义 HTTP 方法，Android HttpURLConnection 会拒绝。
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 敏感凭据（AI Key / WebDAV 密码）加密落盘。见 SecurePrefs.kt
     implementation("androidx.security:security-crypto:1.1.0")
 
@@ -136,6 +138,7 @@ dependencies {
     // null/0），JSONObject().toString() 会返回 null。补一份真实现，让规则 JSON 的
     // 拼装与解析在 JVM 上真的跑起来。只在测试配置里，不进 APK。
     testImplementation("org.json:json:20260814")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 
     // Compose 图形层截图与 FileProvider URI 的仪器测试。
     androidTestImplementation("androidx.test:core:1.7.0")

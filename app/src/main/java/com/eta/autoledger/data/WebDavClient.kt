@@ -1,9 +1,15 @@
 package com.eta.autoledger.data
 
-import android.util.Log
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.concurrent.TimeUnit
+import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * 极简 WebDAV 客户端。
@@ -14,9 +20,19 @@ import java.net.URL
  */
 object WebDavClient {
 
-    private const val TAG = "AutoLedger"
     private const val CONNECT_MS = 15_000
     private const val READ_MS = 60_000
+    private val propfindBody =
+        "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>"
+            .toRequestBody("application/xml; charset=utf-8".toMediaType())
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(CONNECT_MS.toLong(), TimeUnit.MILLISECONDS)
+        .readTimeout(READ_MS.toLong(), TimeUnit.MILLISECONDS)
+        .writeTimeout(READ_MS.toLong(), TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     /** 一次备份/恢复的目标；`dir` 是备份目录，备份文件放在里面。 */
     data class Target(val dir: String, val user: String, val pass: String) {
@@ -34,25 +50,38 @@ object WebDavClient {
      */
     fun test(target: Target): String {
         ensureDir(target)
-        val probe = target.file(".autoledger_probe")
-        put(target, probe, "ok".toByteArray())
+        val probe = ".autoledger_probe"
+        put(target, target.file(probe), "ok".toByteArray())
         delete(target, probe)
         return "连接正常"
     }
 
     /** 目录不存在就 MKCOL；405（已存在）/301 都当成功。 */
     fun ensureDir(target: Target) {
-        val base = target.normalized
-        val schemeEnd = base.indexOf("://").let { if (it < 0) return else it + 3 }
-        val parts = base.substring(schemeEnd).split('/')
-        if (parts.size <= 1) return
-        var prefix = base.substring(0, schemeEnd)
-        for (i in 1 until parts.size) {
-            if (parts[i].isEmpty()) continue
-            prefix = "$prefix/${parts[i]}"
+        for (prefix in directoryPrefixes(target.normalized)) {
             val code = request(target, "MKCOL", prefix, null)
             // 201 新建成功；405 已存在；409 父目录缺失
-            if (code !in 200..299 && code != 405) Log.d(TAG, "MKCOL $prefix -> $code")
+            if (code !in 200..299 && code != 405 && code != 301) {
+                throw IOException("创建目录失败：$prefix，HTTP $code")
+            }
+        }
+    }
+
+    internal fun directoryPrefixes(dir: String): List<String> {
+        val url = dir.toHttpUrlOrNull() ?: throw IOException("WebDAV 地址无效")
+        var prefix = url.newBuilder()
+            .encodedUsername("")
+            .encodedPassword("")
+            .encodedPath("/")
+            .encodedQuery(null)
+            .encodedFragment(null)
+            .build()
+        return buildList {
+            for (segment in url.encodedPathSegments) {
+                if (segment.isEmpty()) continue
+                prefix = prefix.newBuilder().addEncodedPathSegment(segment).build()
+                add(prefix.toString())
+            }
         }
     }
 
@@ -65,79 +94,52 @@ object WebDavClient {
     fun upload(target: Target, name: String, bytes: ByteArray) = put(target, target.file(name), bytes)
 
     /** 文件不存在返回 null。 */
-    fun download(target: Target, name: String): ByteArray? {
-        val conn = open(target, "GET", target.file(name))
-        return try {
-            val code = conn.responseCode
+    fun download(target: Target, name: String): ByteArray? =
+        client.newCall(newRequest(target, "GET", target.file(name), null).build()).execute().use { response ->
             when {
-                code == 404 -> null
-                code in 200..299 -> conn.inputStream.use { it.readBytes() }
-                else -> throw IOException("下载失败：HTTP $code")
+                response.code == 404 -> null
+                response.isSuccessful -> response.body?.bytes() ?: ByteArray(0)
+                else -> throw IOException("下载失败：HTTP ${response.code}")
             }
-        } finally {
-            conn.disconnect()
         }
-    }
 
     /** 列目录里的文件名（不含路径）。 */
     fun list(target: Target): List<String> {
-        val conn = open(target, "PROPFIND", target.normalized)
-        conn.setRequestProperty("Depth", "1")
-        conn.setRequestProperty("Content-Type", "application/xml; charset=utf-8")
-        conn.doOutput = true
-        val body = "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>"
-        return try {
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val code = conn.responseCode
-            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.use { it.readText() }
-                ?: return emptyList()
-            if (code !in 200..299) throw IOException("列目录失败：HTTP $code")
+        val request = newRequest(target, "PROPFIND", target.normalized, propfindBody)
+            .header("Depth", "1")
+            .build()
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("列目录失败：HTTP ${response.code}")
+            val text = response.body?.string().orEmpty()
             Regex("<(?:d:|D:)?href>([^<]+)</(?:d:|D:)?href>")
                 .findAll(text)
                 .map { it.groupValues[1].trim().trimEnd('/').substringAfterLast('/') }
                 .filter { it.isNotEmpty() && it != target.normalized.substringAfterLast('/') }
                 .distinct()
                 .toList()
-        } finally {
-            conn.disconnect()
         }
     }
 
     fun delete(target: Target, name: String) {
         val code = request(target, "DELETE", target.file(name), null)
-        if (code !in 200..299 && code != 404) Log.d(TAG, "DELETE 失败 HTTP $code")
+        if (code !in 200..299 && code != 404) throw IOException("删除失败：HTTP $code")
     }
 
     // ---------------- 内部 ----------------
 
     private fun request(target: Target, method: String, url: String, body: ByteArray?): Int {
-        val conn = open(target, method, url)
-        return try {
-            if (body != null) {
-                conn.doOutput = true
-                conn.setFixedLengthStreamingMode(body.size)
-                conn.outputStream.use { it.write(body) }
-            } else {
-                conn.setRequestProperty("Content-Length", "0")
-            }
-            conn.responseCode
-        } finally {
-            conn.disconnect()
-        }
+        val requestBody = body?.toRequestBody()
+        val request = newRequest(target, method, url, requestBody).build()
+        return client.newCall(request).execute().use { it.code }
     }
 
-    private fun open(target: Target, method: String, url: String): HttpURLConnection {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.requestMethod = method
-        conn.connectTimeout = CONNECT_MS
-        conn.readTimeout = READ_MS
-        conn.instanceFollowRedirects = false
-        val token = android.util.Base64.encodeToString(
-            "${target.user}:${target.pass}".toByteArray(),
-            android.util.Base64.NO_WRAP,
-        )
-        conn.setRequestProperty("Authorization", "Basic $token")
-        return conn
-    }
+    private fun newRequest(
+        target: Target,
+        method: String,
+        url: String,
+        body: RequestBody?,
+    ): Request.Builder = Request.Builder()
+        .url(url)
+        .method(method, body)
+        .header("Authorization", Credentials.basic(target.user, target.pass, UTF_8))
 }

@@ -399,6 +399,10 @@ interface LedgerDao {
     @Query("SELECT * FROM Bill WHERE id = :id")
     suspend fun getById(id: Long): LedgerEntry?
 
+    /** 按外部单号取主键；Live Updates 流程卡用它定位刚入库的账单。 */
+    @Query("SELECT id FROM Bill WHERE external_id = :externalId LIMIT 1")
+    suspend fun getIdByExternalId(externalId: String): Long?
+
     @Query("SELECT * FROM Bill WHERE transfer_pair_id = :pairId ORDER BY id ASC")
     suspend fun getTransferPair(pairId: String): List<LedgerEntry>
 

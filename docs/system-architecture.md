@@ -140,9 +140,13 @@ Back 键规则：
 
 用户手工授予 `WRITE_SECURE_SETTINGS` 后，`SystemAccess.ensureGrants()` 可尝试写回通知使用权与无障碍服务。没有权限时只做只读检查。
 
-### 9.2 LSPosed
+### 9.2 实时活动（Live Updates）
 
-`xposed/LedgerModule.kt` 已声明为 system scope 模块，并在 system_server 启动时写日志。当前没有 Hook 业务逻辑，核心记账不依赖 Root。
+通知采集走纯原生的 `NotificationListenerService`，结果展示由 `BillFlowCoordinator`
+驱动的 Live Updates 状态机负责：待确认（分类/子类 + 确认、编辑动作）-> 已记账 ->
+主动撤下。Android 16 (API 36.0) 用 `colorized` 旧提升模型，API 36.1+ 走
+`setShortCriticalText` / `setRequestPromotedOngoing` 标准方法；不支持或异常时
+静默降级普通通知，记账主流程不受影响。核心记账不依赖 Root。
 
 ## 10. 架构约束
 

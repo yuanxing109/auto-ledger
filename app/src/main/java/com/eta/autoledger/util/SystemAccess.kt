@@ -38,9 +38,6 @@ object SystemAccess {
     /** 日报/周报/月报渠道（[com.eta.autoledger.reminder.ReminderReceiver]）。 */
     const val CHANNEL_REMINDER = "ledger_reminder"
 
-    /** 模块激活标志，由 xposed/LedgerModule 在 system_server 里写入。 */
-    private const val MODULE_FLAG = "autoledger_module_active"
-
     /**
      * `Settings.EXTRA_APP_UID`（"android.provider.extra.APP_UID"）在部分 SDK 上不可直接引用，
      * 但 MIUI / HyperOS 的通知设置页缺了它会空指针崩溃，所以用字面量补上。
@@ -91,11 +88,6 @@ object SystemAccess {
         val channel = manager.getNotificationChannel(channelId) ?: return false
         return channel.importance != NotificationManager.IMPORTANCE_NONE
     }
-
-    /** LSPosed 模块是否已激活（读 system_server 写入的 Secure 标志）。 */
-    fun moduleActive(context: Context): Boolean = runCatching {
-        Settings.Secure.getInt(context.contentResolver, MODULE_FLAG, 0) == 1
-    }.getOrDefault(false)
 
     // ---------------- 跳转 ----------------
 
@@ -237,7 +229,6 @@ object SystemAccess {
 
     /** 当前能力档位，设置页用它显示「标准 / 可自愈 / Root 增强」，而不是让用户自己猜。 */
     fun capabilityLabel(context: Context): String = when {
-        moduleActive(context) -> "Root 增强（LSPosed）"
         canWriteSecureSettings(context) -> "标准 + 自愈（adb 已授权）"
         else -> "标准（通知 + 短信）"
     }

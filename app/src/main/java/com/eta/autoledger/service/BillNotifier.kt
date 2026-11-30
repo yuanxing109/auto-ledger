@@ -30,6 +30,18 @@ object BillNotifier {
      * 提示「刚入账一笔」。用户关掉单笔通知（[AppPrefs.singleMuted]）时静默入库。
      */
     fun notifyAdded(context: Context, bill: NotifyBill) {
+        notifyAddedInternal(context, bill, silent = false)
+    }
+
+    /**
+     * 纯静默入库通知：不走「待确认」状态机，只发一条普通结果通知。
+     * 短信链路等无实时活动诉求的场景使用。
+     */
+    fun notifyAddedSilently(context: Context, bill: NotifyBill) {
+        notifyAddedInternal(context, bill, silent = true)
+    }
+
+    private fun notifyAddedInternal(context: Context, bill: NotifyBill, silent: Boolean) {
         val prefs = AppPrefs.get(context)
         if (prefs.singleMuted) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -82,9 +94,11 @@ object BillNotifier {
             .setOngoing(prefs.persistentSingle)
             .addAction(Notification.Action.Builder(null, "撤销", undo).build())
         // 单笔自动记账也可上岛/实况窗（受「超级岛·单笔」开关控制，失败自动降级）
-        com.eta.autoledger.notification.IslandNotifier.decorate(
-            context, builder, notifyTitle, notifyText, "$kind $sign$amountText", open, prefs.islandSingle,
-        )
+        if (!silent) {
+            com.eta.autoledger.notification.IslandNotifier.decorate(
+                context, builder, notifyTitle, notifyText, "$kind $sign$amountText", open, prefs.islandSingle,
+            )
+        }
         runCatching { manager.notify(notifyId, builder.build()) }
             .onFailure { Log.w(TAG, "自动记账通知发送失败", it) }
     }

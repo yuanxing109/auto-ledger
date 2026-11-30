@@ -89,7 +89,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.style.TextAlign
@@ -199,6 +198,13 @@ private data class TrendPoint(
     val value: Double,
     val bucketKey: String? = null,
 )
+
+/** 图表纵轴刻度：始终输出取整后的纯数字（带千分位），不做「千/万」缩写。 */
+private fun formatCompactAxisValue(value: Double): String {
+    // 小额区间（<10 元）保留一位小数，否则 0.5/0.8 这类刻度会全部取整成 0 或 1
+    return if (value >= 10.0 || value == 0.0) "%,.0f".format(value)
+    else "%,.1f".format(value)
+}
 
 /** 横轴最多显示约 6 个非重叠标签，按数据点间隔抽样。 */
 private fun visibleChartLabelIndices(count: Int, maxLabels: Int = 6): List<Int> {
@@ -958,18 +964,17 @@ private fun Sparkle() {
 private fun SummaryCard(data: ReportData, tab: Int, income: Boolean) {
     ReportCard {
         Column(modifier = Modifier.padding(10.dp)) {
-            val amountColor = if (income) CurrentColors.income else CurrentColors.expense
             Row {
                 SummaryCell(
                     label = "${data.periodName}${if (income) "收入" else "支出"}（元）",
                     value = "%,.2f".format(data.total),
-                    valueColor = amountColor,
+                    valueColor = TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 SummaryCell(
                     label = "日均${if (income) "收入" else "支出"}（元）",
                     value = "%,.2f".format(data.dailyAvg),
-                    valueColor = amountColor,
+                    valueColor = TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -979,7 +984,7 @@ private fun SummaryCard(data: ReportData, tab: Int, income: Boolean) {
                     label = "${data.compareLabel}${if (income) "收入" else "支出"}（元）",
                     value = "%+,.2f".format(data.changeAmount),
                     valueColor = when {
-                        data.changeAmount > 0 -> CurrentColors.income
+                        data.changeAmount > 0 -> CurrentColors.accent
                         data.changeAmount < 0 -> CurrentColors.expense
                         else -> TextSecondary
                     },
@@ -988,7 +993,11 @@ private fun SummaryCard(data: ReportData, tab: Int, income: Boolean) {
                 SummaryCell(
                     label = "收支结余（元）",
                     value = "%+,.2f".format(data.balance),
-                    valueColor = if (data.balance < 0) CurrentColors.expense else CurrentColors.income,
+                    valueColor = when {
+                        data.balance > 0 -> CurrentColors.accent
+                        data.balance < 0 -> CurrentColors.expense
+                        else -> TextSecondary
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1004,8 +1013,17 @@ private fun SummaryCell(
     valueColor: Color = TextPrimary,
 ) {
     Column(modifier = modifier) {
-        OilText(text = label, style = OilTheme.typography.caption, color = TextSecondary)
-        Spacer(Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(width = 3.dp, height = 12.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(CurrentColors.accent),
+            )
+            Spacer(Modifier.width(5.dp))
+            OilText(text = label, style = OilTheme.typography.caption, color = TextSecondary)
+        }
+        Spacer(Modifier.height(4.dp))
         OilText(text = value, style = OilTheme.typography.listAmount, color = valueColor)
     }
 }
@@ -1065,12 +1083,10 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
     val gridColor = CurrentColors.line
     val labelStyle = OilTheme.typography.label.copy(
         color = TextSecondary,
-        fontFamily = FontFamily.Monospace,
         fontFeatureSettings = "tnum",
     )
     val bubbleValueStyle = OilTheme.typography.label.copy(
         color = CurrentColors.onAccent,
-        fontFamily = FontFamily.Monospace,
         fontFeatureSettings = "tnum",
     )
     val bubbleWidth = with(density) { 108.dp.toPx() }
@@ -1134,7 +1150,7 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
                         end = Offset(chartSize.width - padRight, y),
                         strokeWidth = 1.dp.toPx(),
                     )
-                    val label = if (i == 0) "0" else "%,.2f".format(value)
+                    val label = if (i == 0) "0" else formatCompactAxisValue(value)
                     val layout = textMeasurer.measure(label, labelStyle)
                     drawText(
                         textLayoutResult = layout,
@@ -1193,7 +1209,7 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
                             style = OilTheme.typography.label.copy(color = CurrentColors.onAccent),
                         )
                         OilText(
-                            text = "¥ %,.2f".format(points[index].value),
+                            text = "%,.2f".format(points[index].value),
                             style = bubbleValueStyle,
                         )
                     }
@@ -1270,12 +1286,10 @@ private fun BarChart(
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = OilTheme.typography.label.copy(
         color = TextSecondary,
-        fontFamily = FontFamily.Monospace,
         fontFeatureSettings = "tnum",
     )
     val bubbleValueStyle = OilTheme.typography.label.copy(
         color = CurrentColors.onAccent,
-        fontFamily = FontFamily.Monospace,
         fontFeatureSettings = "tnum",
     )
     val gridColor = CurrentColors.line
@@ -1348,7 +1362,7 @@ private fun BarChart(
                         end = Offset(size.width - right, y),
                         strokeWidth = 1.dp.toPx(),
                     )
-                    val label = if (i == 0) "0" else "%,.2f".format(value)
+                    val label = if (i == 0) "0" else formatCompactAxisValue(value)
                     val layout = textMeasurer.measure(label, labelStyle)
                     drawText(
                         textLayoutResult = layout,
@@ -1399,7 +1413,7 @@ private fun BarChart(
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                 ) {
                     OilText(
-                        text = "${points[index].label}：¥ %,.2f".format(points[index].value),
+                        text = points[index].label + " " + "%,.2f".format(points[index].value),
                         style = bubbleValueStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Clip,
@@ -1569,7 +1583,7 @@ private fun DonutChart(slices: List<CategorySlice>, income: Boolean) {
             }
 
             // 中心留白：放置合计金额
-            val amountLayout = textMeasurer.measure("¥ %,.2f".format(total), centerAmountStyle)
+            val amountLayout = textMeasurer.measure("%,.2f".format(total), centerAmountStyle)
             val capLayout = textMeasurer.measure(if (income) "收入合计" else "支出合计", centerLabelStyle)
             val blockHeight = amountLayout.size.height + 3.dp.toPx() + capLayout.size.height
             val blockTop = center.y - blockHeight / 2f
@@ -1601,7 +1615,7 @@ private fun CategoryRow(
     val interactionSource = remember { MutableInteractionSource() }
     val actionLabel = "查看${slice.displayName}分类明细"
     val summaryText = remember(slice.percent, slice.amount) {
-        "%.2f%% · ¥ %,.2f".format(slice.percent, slice.amount)
+        "%.2f%% · %,.2f".format(slice.percent, slice.amount)
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1653,7 +1667,6 @@ private fun CategoryRow(
                         text = summaryText,
                         style = OilTheme.typography.label.copy(
                             color = TextPrimary,
-                            fontFamily = FontFamily.Monospace,
                             fontFeatureSettings = "tnum",
                         ),
                     )

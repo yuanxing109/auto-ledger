@@ -6,8 +6,8 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-val defaultVersionCode = 1220
-val defaultVersionName = "1.2.2"
+val defaultVersionCode = 1300
+val defaultVersionName = "1.3.0"
 val autoLedgerVersionCode = providers.gradleProperty("autoLedgerVersionCode")
     .orElse(providers.environmentVariable("AUTO_LEDGER_VERSION_CODE"))
     .map { value -> value.toIntOrNull() ?: error("autoLedgerVersionCode 必须是整数") }
@@ -87,11 +87,12 @@ android {
 
     buildFeatures {
         compose = true
+        // 应用内更新需要读取 BuildConfig.VERSION_NAME 与本地版本比较
+        buildConfig = true
     }
 
     packaging {
         resources {
-            merges += "META-INF/xposed/*"
         }
     }
 
@@ -146,5 +147,4 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.13.0-rc01")
 
-    compileOnly("io.github.libxposed:api:102.0.0")
 }

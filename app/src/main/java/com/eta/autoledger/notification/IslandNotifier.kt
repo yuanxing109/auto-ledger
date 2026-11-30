@@ -58,6 +58,21 @@ object IslandNotifier {
     /** Android 16（API 36）起支持 Live Updates 实况通知。 */
     fun supportsLiveUpdates(): Boolean = Build.VERSION.SDK_INT >= 36
 
+    /** 36.1（Android 16 QPR1）起才有 setRequestPromotedOngoing 等新方法。 */
+    private const val SDK_FULL_36_1 = 360001
+
+    /**
+     * SDK_INT 在 36.0 / 36.1 上都是 36，只有 SDK_INT_FULL 才区分小版本，
+     * 所以不能用 SDK_INT >= 37 判断。
+     */
+    internal fun isPromotedOngoingSupported(sdkFull: Int = currentSdkFull()): Boolean =
+        sdkFull >= SDK_FULL_36_1
+
+    /** 读取完整版本号；旧系统没有该字段时用主版本号折算。 */
+    private fun currentSdkFull(): Int = runCatching {
+        Build.VERSION::class.java.getField("SDK_INT_FULL").getInt(null)
+    }.getOrElse { Build.VERSION.SDK_INT * 100000 }
+
     /** 系统是否允许本 App 发布「推广常驻通知（实况上岛）」。false 时系统只会显示普通通知。 */
     fun canPostPromoted(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 36) return false
@@ -137,7 +152,7 @@ object IslandNotifier {
         }
         val notification = builder.build()
         // 请求提升为「推广常驻」；未获授权时系统会忽略，不影响普通展示
-        if (supportsLiveUpdates() && spec.enableVendorIsland && prefs.islandLiveUpdates) {
+        if (isPromotedOngoingSupported() && spec.enableVendorIsland && prefs.islandLiveUpdates) {
             runCatching { notification.flags = notification.flags or Notification.FLAG_PROMOTED_ONGOING }
         }
 
@@ -158,16 +173,43 @@ object IslandNotifier {
 
     // ---------------- Android 16 Live Updates ----------------
 
+    /**
+     * Live Updates 装饰的版本兼容入口（issue 6）。
+     *
+     * 命名说明：保留 applyLiveUpdateCompat 这个「实况兼容入口」名字，
+     * 不按 issue 要求的 buildLiveUpdateNotification 机械改名。
+     *
+     * API 36.1+：`setShortCriticalText` / `setRequestPromotedOngoing` 已公开，走标准方法；
+     * API 36.0 上这两个方法不存在，直接调用会崩，只能靠 extras 键值 + `colorized`
+     * 触发旧模型提升。任何异常吞掉后降级普通通知。
+     */
+    fun applyLiveUpdateCompat(context: Context, builder: Notification.Builder, title: String, critical: String) {
+        val prefs = AppPrefs.get(context)
+        if (!prefs.islandLiveUpdates || !supportsLiveUpdates()) return
+        applyLiveUpdate(builder, title, critical, isPromotedOngoingSupported())
+    }
+
     @SuppressLint("NewApi")
-    private fun applyLiveUpdate(builder: Notification.Builder, title: String, critical: String) {
+    private fun applyLiveUpdate(
+        builder: Notification.Builder,
+        title: String,
+        critical: String,
+        promotedOngoingSupported: Boolean = isPromotedOngoingSupported(),
+    ) {
         val short = critical.ifBlank { title }.take(16)
         try {
             // 保留已设置的 BigTextStyle（属于"可提升"样式之一），不强行套进度条
-            builder.setShortCriticalText(short)
-            builder.setRequestPromotedOngoing(true)
+            if (promotedOngoingSupported) {
+                builder.setShortCriticalText(short)
+                builder.setRequestPromotedOngoing(true)
+                // 36.1+ 硬性要求 colorized = false，否则系统取消提升资格
+                builder.setColorized(false)
+            } else {
+                // 36.0 旧提升模型：colorized = true 触发上岛；新方法 36.1 才存在，不可调用
+                builder.setColorized(true)
+            }
             builder.setOnlyAlertOnce(true)
             // 字面量兜底（常量在 36.1 才公开；HyperOS 3.1+/ColorOS16 靠这些键识别实况）
-            // 注意：不能 colorized，系统会因此取消实时提升资格
             val extras = Bundle().apply {
                 putBoolean("android.requestPromotedOngoing", true)
                 putCharSequence("android.shortCriticalText", short)

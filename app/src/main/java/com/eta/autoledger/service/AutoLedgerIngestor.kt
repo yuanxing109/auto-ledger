@@ -88,6 +88,12 @@ class AutoLedgerIngestor(context: Context) {
             0
         }
         if (added <= 0) return
+        // 解析过程在 AutoLedgerIngestor 中同步完成，无需引入虚假的“识别中”异步状态，
+        // 以追求极致性能。issue 6 表格里的「识别中…」阶段因此不单独实现。
+        // 用外部单号精确定位刚入库的行，供流程卡「编辑」跳转。
+        val flowEntryId = runCatching {
+            LedgerRepository.dao(context).getIdByExternalId(bill.externalId)
+        }.getOrNull() ?: 0L
 
         when (sourceType) {
             IngestSourceType.SMS -> prefs.lastSmsAt = System.currentTimeMillis()
@@ -96,7 +102,17 @@ class AutoLedgerIngestor(context: Context) {
         markSeen(seenKey)
         if (sourceType == IngestSourceType.NOTIFICATION) markMerged(mergeKey)
         SeenStore.remember(context, seenKey)
-        BillNotifier.notifyAdded(context, bill)
+        when (sourceType) {
+            IngestSourceType.NOTIFICATION -> {
+                // issue 6：通知链路走 Live Updates 状态机（待确认 -> 已记账）；
+                // 状态机不可用时回退原单笔通知，保证提醒不丢。
+                val routed = com.eta.autoledger.notification.BillFlowCoordinator.postPending(context, bill, flowEntryId)
+                if (!routed) {
+                    BillNotifier.notifyAdded(context, bill)
+                }
+            }
+            IngestSourceType.SMS -> BillNotifier.notifyAddedSilently(context, bill)
+        }
     }
 
     private fun mergeKeyOf(bill: NotifyBill): String =

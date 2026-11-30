@@ -703,7 +703,13 @@ object CategoryInference {
             allowed.isNotEmpty() -> allowed.first()
             else -> FALLBACK_CATEGORY
         }
-        return CategoryMatchResult(category, null, MatchSource.FALLBACK, FALLBACK_WEIGHT)
+        // 自动记账默认绑定子类：推断落空时挂到该分类的第一个子分类上，
+        // 让每笔自动账单都有二级语义。「其他」这类无子分类的主分类保持 null。
+        val defaultSub = CategoryStore.validSubCategory(
+            category,
+            CategoryStore.subCategories(category).firstOrNull(),
+        )
+        return CategoryMatchResult(category, defaultSub, MatchSource.FALLBACK, FALLBACK_WEIGHT)
     }
 
     private fun normalizeForMatching(text: String): String {

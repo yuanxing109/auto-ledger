@@ -119,7 +119,14 @@ private data class Tab(
 
 
 @Composable
-fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
+fun LedgerApp(
+    openAiSettings: Boolean = false,
+    openAddRequest: Int = 0,
+    openEditEntry: LedgerEntry? = null,
+    onEditEntryConsumed: () -> Unit = {},
+    editEntryError: String? = null,
+    onEditEntryErrorConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     val prefs = remember { AppPrefs.get(context) }
     // 全站唯一主题根：解析「外观」模式并注入 Oil 色板与字体 Token。
@@ -158,6 +165,24 @@ fun LedgerApp(openAiSettings: Boolean = false, openAddRequest: Int = 0) {
                 showSearch = false
                 showAiSheet = false
                 selected = 1
+            }
+        }
+        // 通知「编辑」动作直达编辑层；账目对象由 MainActivity 从库里读出后传入。
+        LaunchedEffect(openEditEntry) {
+            if (openEditEntry != null) {
+                showSettings = false
+                showSearch = false
+                selected = 0
+                editingEntry = openEditEntry
+                // 编辑页已打开，立刻消费这次一次性导航请求
+                onEditEntryConsumed()
+            }
+        }
+        // 通知「编辑」对应的账单已被删除时，用统一 Snackbar 提示，避免静默失败
+        LaunchedEffect(editEntryError) {
+            editEntryError?.let { message ->
+                snackbar.show(message)
+                onEditEntryErrorConsumed()
             }
         }
         fun analyzeImage(uri: Uri) {

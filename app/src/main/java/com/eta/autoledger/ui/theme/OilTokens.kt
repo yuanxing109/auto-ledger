@@ -231,7 +231,7 @@ data class OilTypography(
         fontFeatureSettings = "tnum",
     ),
     val listAmount: TextStyle = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 17.sp,
         lineHeight = 22.sp,

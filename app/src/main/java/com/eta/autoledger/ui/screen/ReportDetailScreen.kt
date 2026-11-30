@@ -477,7 +477,7 @@ private fun DetailSummaryCard(
                 )
             }
             OilText(
-                text = "¥ %,.2f".format(amount),
+                text = "%,.2f".format(amount),
                 style = OilTheme.typography.sectionTitle,
                 color = colors.ink,
             )
@@ -545,7 +545,7 @@ private fun SubCategoryBreakdownCard(
                     )
                 }
                 OilText(
-                    text = "¥ %,.2f".format(row.amount),
+                    text = "%,.2f".format(row.amount),
                     style = OilTheme.typography.listAmount,
                     color = colors.ink,
                 )
@@ -569,7 +569,7 @@ private fun DayHeader(group: DayGroupUi, type: String) {
             modifier = Modifier.weight(1f),
         )
         OilText(
-            text = "¥ %,.2f".format(abs(total)),
+            text = "%,.2f".format(abs(total)),
             style = OilTheme.typography.caption,
             color = if (type == "income") colors.income else colors.expense,
         )
@@ -635,8 +635,8 @@ private fun DetailEntryCard(
             }
             Spacer(Modifier.width(8.dp))
             OilText(
-                text = if (type == "income") "+¥ %,.2f".format(ui.ledger.amount)
-                else "-¥ %,.2f".format(abs(ui.ledger.amount)),
+                text = if (type == "income") "+%,.2f".format(ui.ledger.amount)
+                else "-%,.2f".format(abs(ui.ledger.amount)),
                 style = OilTheme.typography.listAmount,
                 color = if (type == "income") colors.income else colors.ink,
             )

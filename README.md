@@ -2,7 +2,7 @@
 
 AutoLedger 是一个面向 Android 的本地优先记账应用。它通过通知监听、短信、截屏和 AI 识图减少手工录入，并将账目保存在本机 Room 数据库中。
 
-当前发布版本为 **v1.2.2**。应用不要求注册账号，也不提供自有云端服务。网络访问仅发生在用户主动配置 AI 模型或 WebDAV 备份之后。
+当前发布版本为 **v1.3.0**。应用不要求注册账号，也不提供自有云端服务。网络访问仅发生在用户主动配置 AI 模型或 WebDAV 备份之后。
 
 ## 功能概览
 
@@ -74,9 +74,9 @@ CI 还会依次构建 debug 与 release APK。详细说明见 [测试与发布](
 
 默认版本定义在 `app/build.gradle.kts`：
 
-- `defaultVersionName = "1.2.2"`
-- `defaultVersionCode = 1220`
-- CI 推送 `main` 时使用 `1220 + GITHUB_RUN_NUMBER` 作为构建号。
+- `defaultVersionName = "1.3.0"`
+- `defaultVersionCode = 1300`
+- CI 推送 `main` 时使用 `1300 + GITHUB_RUN_NUMBER` 作为构建号。
 - 推送 `v*` Tag 时使用 Tag 中的版本名。
 - GitHub Actions 将 APK 直接发布到 GitHub Releases。
 - CI 使用 `AUTO_LEDGER_KEYSTORE_BASE64`、`AUTO_LEDGER_STORE_PASSWORD`、`AUTO_LEDGER_KEY_PASSWORD`、`AUTO_LEDGER_KEY_ALIAS` 和 `AUTO_LEDGER_SIGNING_CERT_SHA256` 固定签名身份，并校验 Debug / Release 证书一致。
@@ -107,7 +107,7 @@ app/src/main/java/com/eta/autoledger
 ├── viewmodel/     首页分页与汇总状态
 ├── widget/        桌面小部件
 ├── tile/          快捷设置磁贴
-└── xposed/        LSPosed 入口骨架
+└── notification/  实时活动状态机（待确认 / 已记账）
 ```
 
 ## 项目文档
@@ -128,7 +128,7 @@ app/src/main/java/com/eta/autoledger
 ## 当前边界
 
 - 数据层采用单模块本地优先架构，没有账号系统和自建同步服务。
-- LSPosed 入口目前只完成模块附着日志，核心自动记账不依赖 Root。
+- 实时活动在 Android 16+ 提供待确认/已记账状态卡，低版本自动降级普通通知。
 - 无障碍截图依赖 Android 11+。不可访问或禁止截图的页面需要改用相册上传。
 - 数据库 schema 当前不导出，迁移正确性由迁移单测和 Room 启动校验共同覆盖。
 

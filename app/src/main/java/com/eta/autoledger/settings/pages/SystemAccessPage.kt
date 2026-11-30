@@ -44,7 +44,6 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
     // 渠道是否存在：不存在时点进去会崩（系统渠道页拿不到 id），必须先建再跳
     val autoChannelExists = remember(beat) { SystemAccess.channelExists(context, SystemAccess.CHANNEL_AUTO) }
     val shotChannelExists = remember(beat) { SystemAccess.channelExists(context, SystemAccess.CHANNEL_SHOT_RESULT) }
-    val moduleOk = remember(beat) { SystemAccess.moduleActive(context) }
     // 是否拿到 adb 授予的 WRITE_SECURE_SETTINGS —— 决定「一键修复」能否真写回
     val secureOk = remember(beat) { SystemAccess.canWriteSecureSettings(context) }
 
@@ -183,7 +182,10 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
         }
 
         OilSettingsGroup {
-            OilInfoRow("运行模式", if (moduleOk) "Root 增强（LSPosed）" else "标准（通知 + 短信）")
+            OilInfoRow(
+                "运行模式",
+                if (secureOk) "标准 + 自愈（adb 已授权）" else "标准（通知 + 短信）",
+            )
             OilSettingsDivider()
             OilInfoRow("通知通道最近入账", formatStamp(prefs.lastNotifyAt))
             OilSettingsDivider()

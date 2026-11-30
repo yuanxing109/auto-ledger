@@ -397,7 +397,7 @@ class ParsePipelineTest {
     }
 
     @Test
-    fun 跨主分类确认时不能继承Pending子分类() = runBlocking {
+    fun 跨主分类确认时不继承Pending子分类而是绑定自身默认子分类() = runBlocking {
         val pending = wechatRaw("微信支付 12.34元 下单成功，美团外卖").copy(
             postTime = 1_700_000_000_000,
         )
@@ -413,7 +413,9 @@ class ParsePipelineTest {
 
         assertNotNull(confirmed)
         assertEquals("消费", confirmed!!.category)
-        assertNull("其他主分类不能携带 pending 的餐饮子分类", confirmed.subCategory)
+        // pending 的餐饮子分类不能跨主分类继承；自动记账默认绑定
+        // 当前主分类（消费）的第一个子分类「日常消费」。
+        assertEquals("其他主分类不能携带 pending 的餐饮子分类", "日常消费", confirmed.subCategory)
     }
 
     @Test

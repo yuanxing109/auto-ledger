@@ -195,7 +195,12 @@ object ParsePipeline {
             bill.subCategory != null -> CategoryStore.validSubCategory(mergedCategory, bill.subCategory)
             mergedCategory == pending.category ->
                 CategoryStore.validSubCategory(mergedCategory, pending.subCategory)
-            else -> null
+            // 跨主分类确认：pending 的子分类不能带过来，但自动记账默认绑定
+            // 子类的契约仍在——挂到合并后主分类的第一个子分类上。
+            else -> CategoryStore.validSubCategory(
+                mergedCategory,
+                CategoryStore.subCategories(mergedCategory).firstOrNull(),
+            )
         }
         return bill.copy(
             category = mergedCategory,
@@ -266,6 +271,9 @@ object ParsePipeline {
         forcedByVocabulary: Boolean,
     ): NotifyBill? {
         if (hit.amount <= 0.0 || hit.amount > 1_000_000.0) return null
+        // 冷启动时分类树可能尚未载入内存，先确保自定义子分类可用，
+        // 否则兜底默认子类只会拿到内置树，用户自定义的子类会丢失。
+        context?.let(CategoryStore::ensureSubCategoriesLoaded)
         val cats = when (hit.type) {
             "income" -> incomeCats
             "other" -> otherCats

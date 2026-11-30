@@ -1,8 +1,0 @@
-id=com.eta.autoledger
-name=自动记账
-version=1.2.2
-versionCode=1220
-author=Eta
-description=读取支付通知并自动记账（LSPosed 模块）
-minApiVersion=102
-targetApiVersion=102

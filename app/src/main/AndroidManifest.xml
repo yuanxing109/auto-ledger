@@ -104,6 +104,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".notification.BillFlowReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".service.SmsReceiver"
             android:exported="true"
             android:permission="android.permission.BROADCAST_SMS">
@@ -189,15 +193,6 @@
             </intent-filter>
         </service>
 
-        <meta-data
-            android:name="xposedmodule"
-            android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="@string/xposed_desc" />
-        <meta-data
-            android:name="xposedminversion"
-            android:value="93" />
     </application>
 
 </manifest>

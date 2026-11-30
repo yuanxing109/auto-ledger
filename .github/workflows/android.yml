@@ -109,11 +109,6 @@ jobs:
           fi
           VERSION_CODE="$((DEFAULT_CODE + GITHUB_RUN_NUMBER))"
 
-          sed -i -E \
-            -e "s/^version=.*/version=${VERSION_NAME}/" \
-            -e "s/^versionCode=.*/versionCode=${VERSION_CODE}/" \
-            app/src/main/resources/META-INF/xposed/module.prop
-
           echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "App version: ${VERSION_NAME} (${VERSION_CODE})"

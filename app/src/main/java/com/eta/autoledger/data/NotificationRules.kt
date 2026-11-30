@@ -431,6 +431,8 @@ object NotificationRules {
     ): NotifyBill? {
         // 归一化后再做一切判定与指纹：全角数字/逗号在这里被摊平成半角，
         // 否则 AMOUNT_YUAN 直接失配（详见 [normalize] 的注释）。
+        // 冷启动兜底：先载入分类树，保证默认子类绑定能拿到用户自定义项。
+        context?.let(CategoryStore::ensureSubCategoriesLoaded)
         val body = normalize(bodyOf(raw))
         if (body.isBlank()) return null
         val forced = forceKeywords.any { body.contains(it) }

@@ -270,33 +270,38 @@ fun AddScreen(
         val timeTextNow = AppDateFormats.format(calendar, AppDateFormats.dateTime)
         val normalizedSubCategory = CategoryStore.normalizeSubCategoryName(subCategory)
         val editingEntry = initialEntry
+        // 关键：所有表单状态必须在 launch 前捕获成快照。
+        // rememberCoroutineScope 的协程排到下一帧执行，若在协程体内直接读 note，
+        // 此时 save() 尾部已把 note 清空，编辑保存会把 remark 覆盖成空串。
+        val noteSnapshot = note
+        val categorySnapshot = selectedCategory
+        val timeMillisSnapshot = timeMillis
+        val formSnapshot = EditFormSnapshot(
+            amount = raw,
+            type = typeValue,
+            category = categorySnapshot,
+            subCategory = normalizedSubCategory,
+            time = timeTextNow,
+            timeMillis = timeMillisSnapshot,
+            note = noteSnapshot,
+        )
         scope.launch {
             runCatching {
                 if (normalizedSubCategory != null) {
                     val added = CategoryStore.addSubCategory(
                         context,
                         type,
-                        selectedCategory,
+                        categorySnapshot,
                         normalizedSubCategory,
                     )
-                    if (!added && CategoryStore.subCategories(context, type, selectedCategory)
+                    if (!added && CategoryStore.subCategories(context, type, categorySnapshot)
                             .none { it == normalizedSubCategory }
                     ) {
                         error("子分类未能保存，请检查名称")
                     }
                 }
                 if (editingEntry != null) {
-                    onEditSave?.invoke(
-                        editingEntry.copy(
-                            amount = raw,
-                            type = typeValue,
-                            category = selectedCategory,
-                            subCategory = normalizedSubCategory,
-                            time = timeTextNow,
-                            timeMillis = timeMillis,
-                            note = note,
-                        ),
-                    )
+                    onEditSave?.invoke(formSnapshot.applyTo(editingEntry))
                     categoryRevision++
                     return@runCatching
                 }
@@ -322,10 +327,10 @@ fun AddScreen(
                             id = 0L,
                             amount = raw,
                             type = typeValue,
-                            category = selectedCategory,
+                            category = categorySnapshot,
                             subCategory = normalizedSubCategory,
                             time = timeTextNow,
-                            note = note,
+                            note = noteSnapshot,
                             source = RecurringWorker.SOURCE_TEMPLATE,
                             externalId = "tmpl_" + java.util.UUID.randomUUID().toString().take(12),
                             isRecurring = true,
@@ -338,17 +343,17 @@ fun AddScreen(
                             id = 0L,
                             amount = raw,
                             type = typeValue,
-                            category = selectedCategory,
+                            category = categorySnapshot,
                             subCategory = normalizedSubCategory,
                             time = timeTextNow,
-                            note = note,
+                            note = noteSnapshot,
                             source = "手动记账",
                             externalId = RecurringExternalIds.generate(templateId, calendar),
                             isRecurring = false,
                         ),
                     )
                     if (newId > 0L) {
-                        snackbar.show("已记录 ${selectedCategory} ¥ %.2f".format(raw))
+                        snackbar.show("已记录 ${categorySnapshot} ¥ %.2f".format(raw))
                     }
                 } else {
                     val newId = LedgerRepository.add(
@@ -357,16 +362,16 @@ fun AddScreen(
                             id = 0L,
                             amount = raw,
                             type = typeValue,
-                            category = selectedCategory,
+                            category = categorySnapshot,
                             subCategory = normalizedSubCategory,
                             time = timeTextNow,
-                            note = note,
+                            note = noteSnapshot,
                             source = "手动记账",
                         ),
                     )
                     if (newId > 0L) {
                         snackbar.show(
-                            "已记录 ${selectedCategory} ¥ %.2f".format(raw),
+                            "已记录 ${categorySnapshot} ¥ %.2f".format(raw),
                         )
                     }
                 }
@@ -375,9 +380,12 @@ fun AddScreen(
                 scope.launch { snackbar.showLong("保存失败：${it.message}") }
             }
         }
-        amountInput = ""
-        note = ""
-        subCategory = ""
+        // 编辑模式保存后立即关闭页面，清空表单既无意义，也正是竞态的触发点。
+        if (editingEntry == null) {
+            amountInput = ""
+            note = ""
+            subCategory = ""
+        }
         if (!reset) onDone()
     }
 

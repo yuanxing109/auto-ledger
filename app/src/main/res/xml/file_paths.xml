@@ -2,5 +2,4 @@
 <paths>
     <cache-path name="photos" path="photos/" />
     <cache-path name="report_shares" path="report-shares/" />
-    <cache-path name="updates" path="update/" />
 </paths>

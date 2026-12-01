@@ -18,27 +18,13 @@ class UpdateCheckerTest {
     }
 
     @Test
-    fun `镜像候选包含直连与两个加速源`() {
-        val original = "https://github.com/a/b/releases/download/v1/x.apk"
-        val urls = UpdateDownloader.candidateUrls(original)
-
-        assertEquals(3, urls.size)
-        assertEquals(original, urls[0])
-        assertEquals("https://ghfast.top/" + original, urls[1])
-        assertEquals("https://ghproxy.net/" + original, urls[2])
-    }
-
-    @Test
-    fun `解析 release 时取 apk 资源与更新日志`() {
+    fun `解析 release 时取版本更新日志与网页地址`() {
         val json = """
         {
           "tag_name": "v9.9.9",
           "html_url": "https://github.com/a/b/releases/tag/v9.9.9",
           "body": "修复若干问题",
-          "assets": [
-            {"name": "notes.txt", "browser_download_url": "https://x/notes.txt"},
-            {"name": "AutoLedger.apk", "browser_download_url": "https://x/app.apk"}
-          ]
+          "assets": []
         }
         """.trimIndent()
 
@@ -47,7 +33,56 @@ class UpdateCheckerTest {
         val info = (result as UpdateChecker.Result.Available).info
         assertEquals("9.9.9", info.versionName)
         assertEquals("修复若干问题", info.changelog)
-        assertEquals("https://x/app.apk", info.apkUrl)
+        assertEquals("https://github.com/a/b/releases/tag/v9.9.9", info.releaseUrl)
+    }
+
+    @Test
+    fun `没有 APK 资源时仍可按版本提示并用浏览器打开 Release`() {
+        val json = """
+        {
+          "tag_name": "v9.9.9",
+          "html_url": "https://github.com/a/b/releases/tag/v9.9.9",
+          "body": "更新说明",
+          "assets": []
+        }
+        """.trimIndent()
+
+        val result = UpdateChecker.parseRelease(json)
+        assertTrue(result is UpdateChecker.Result.Available)
+        val info = (result as UpdateChecker.Result.Available).info
+        assertEquals("https://github.com/a/b/releases/tag/v9.9.9", info.releaseUrl)
+    }
+
+    @Test
+    fun `更新检查缓存只在六小时内有效`() {
+        val now = 1_800_000_000_000L
+        assertTrue(UpdateCheckCache.isFresh(now - 1L, now))
+        assertTrue(UpdateCheckCache.isFresh(now - UpdateCheckCache.TTL_MS + 1L, now))
+        assertFalse(UpdateCheckCache.isFresh(now - UpdateCheckCache.TTL_MS, now))
+        assertFalse(UpdateCheckCache.isFresh(0L, now))
+        assertFalse("系统时间回拨时不能无限复用缓存", UpdateCheckCache.isFresh(now + 1L, now))
+        assertFalse(
+            "同一开机周期内以单调时钟判断真实过期",
+            UpdateCheckCache.isFresh(
+                checkedAt = now,
+                now = now + 60_000L,
+                elapsedAt = 1_000L,
+                elapsedNow = 1_000L + UpdateCheckCache.TTL_MS,
+                savedBootId = 7,
+                currentBootId = 7,
+            ),
+        )
+        assertFalse(
+            "重启后不能使用清零的 elapsedRealtime",
+            UpdateCheckCache.isFresh(
+                checkedAt = now,
+                now = now + UpdateCheckCache.TTL_MS,
+                elapsedAt = 60_000L,
+                elapsedNow = 70_000L,
+                savedBootId = 7,
+                currentBootId = 8,
+            ),
+        )
     }
 
     @Test
@@ -57,11 +92,24 @@ class UpdateCheckerTest {
           "tag_name": "v0.0.1",
           "html_url": "https://x",
           "body": "",
-          "assets": [{"name": "a.apk", "browser_download_url": "https://x/a.apk"}]
+          "assets": []
         }
         """.trimIndent()
 
         assertEquals(UpdateChecker.Result.UpToDate, UpdateChecker.parseRelease(json))
+    }
+
+    @Test
+    fun `非法或预发布 tag 不产生更新结果`() {
+        val prerelease = """
+        {"tag_name":"v9.9.9-beta","html_url":"https://x","body":"","assets":[]}
+        """.trimIndent()
+        val invalid = """
+        {"tag_name":"latest","html_url":"https://x","body":"","assets":[]}
+        """.trimIndent()
+
+        assertTrue(UpdateChecker.parseRelease(prerelease) is UpdateChecker.Result.Failed)
+        assertTrue(UpdateChecker.parseRelease(invalid) is UpdateChecker.Result.Failed)
     }
 
     @Test

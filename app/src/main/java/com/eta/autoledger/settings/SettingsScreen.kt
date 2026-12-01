@@ -24,15 +24,13 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import java.io.File
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.eta.autoledger.ui.components.OilDialog
-import com.eta.autoledger.update.ApkInstaller
-import com.eta.autoledger.update.DownloadResult
+import com.eta.autoledger.update.ReleaseBrowser
+import com.eta.autoledger.update.UpdateCheckCache
 import com.eta.autoledger.update.UpdateChecker
-import com.eta.autoledger.update.UpdateDownloader
 import com.eta.autoledger.update.UpdateInfo
 import kotlinx.coroutines.withContext
 import androidx.core.content.ContextCompat
@@ -77,6 +75,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -463,6 +462,23 @@ private fun AppearanceWidgetPage(prefs: AppPrefs, onOpen: (SettingsPage) -> Unit
     }
 }
 
+private val UpdateInfoSaver = listSaver<UpdateInfo?, Any?>(
+    save = { info ->
+        if (info == null) emptyList() else listOf(info.versionName, info.changelog, info.releaseUrl)
+    },
+    restore = { values ->
+        runCatching {
+            if (values.isEmpty()) return@runCatching null
+            require(values.size == 3)
+            UpdateInfo(
+                versionName = values[0] as String,
+                changelog = values[1] as String,
+                releaseUrl = values[2] as String,
+            )
+        }.getOrNull()
+    },
+)
+
 /** 「关于」页：版本 + 许可 + 数据说明。 */
 @Composable
 private fun AboutPage() {
@@ -476,62 +492,44 @@ private fun AboutPage() {
     }
 
     var checking by remember { mutableStateOf(false) }
-    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
-    var downloading by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var downloadedApk by remember { mutableStateOf<java.io.File?>(null) }
-    var failedUrl by remember { mutableStateOf<String?>(null) }
+    var updateInfo by rememberSaveable(stateSaver = UpdateInfoSaver) {
+        mutableStateOf<UpdateInfo?>(null)
+    }
 
-    fun startCheck() {
-        if (checking || downloading) return
-        checking = true
-        scope.launch {
-            val result = UpdateChecker.check()
-            checking = false
-            when (result) {
-                is UpdateChecker.Result.Available -> {
-                    updateInfo = result.info
-                    downloadedApk = null
-                    failedUrl = null
-                }
-                UpdateChecker.Result.UpToDate -> snackbar.show("当前已是最新版本")
-                is UpdateChecker.Result.Failed -> {
-                    if (result.rateLimited) {
-                        // GitHub 未认证 API 限流时，直接给浏览器兜底，别让用户卡在这里
-                        val acted = snackbar.showUndo(result.message, actionLabel = "用浏览器打开")
-                        if (acted) ApkInstaller.openInBrowser(context, UpdateChecker.RELEASES_PAGE_URL)
-                    } else {
-                        snackbar.show(result.message)
+    suspend fun handleResult(result: UpdateChecker.Result, fromCache: Boolean) {
+        when (result) {
+            is UpdateChecker.Result.Available -> updateInfo = result.info
+            UpdateChecker.Result.UpToDate -> snackbar.show(
+                if (fromCache) "6 小时内已检查，当前已是最新版本" else "当前已是最新版本",
+            )
+            is UpdateChecker.Result.Failed -> {
+                if (result.rateLimited) {
+                    val acted = snackbar.showUndo(result.message, actionLabel = "浏览器打开")
+                    if (acted && !ReleaseBrowser.open(context, UpdateChecker.RELEASES_PAGE_URL)) {
+                        snackbar.show("无法打开浏览器，请稍后重试")
                     }
+                } else {
+                    snackbar.show(result.message)
                 }
             }
         }
     }
 
-    fun startDownload(info: UpdateInfo) {
-        if (downloading) return
-        downloading = true
-        progress = 0f
+    fun startCheck() {
+        if (checking) return
+        val cached = UpdateCheckCache.load(context)
+        if (cached != null) {
+            scope.launch { handleResult(cached, fromCache = true) }
+            return
+        }
+        checking = true
         scope.launch {
-            val result = UpdateDownloader.download(context, info) { value ->
-                if (value != null) progress = value
+            val result = UpdateChecker.check()
+            checking = false
+            if (result is UpdateChecker.Result.Available || result == UpdateChecker.Result.UpToDate) {
+                UpdateCheckCache.save(context, result)
             }
-            downloading = false
-            when (result) {
-                is DownloadResult.Success -> {
-                    downloadedApk = result.file
-                    if (!ApkInstaller.canInstall(context)) {
-                        snackbar.show("请先允许安装未知应用")
-                        ApkInstaller.openInstallPermission(context)
-                    } else if (!ApkInstaller.install(context, result.file)) {
-                        snackbar.show("无法拉起安装器，请手动安装")
-                    }
-                }
-                is DownloadResult.Failed -> {
-                    failedUrl = result.releaseUrl
-                    snackbar.show(result.message)
-                }
-            }
+            handleResult(result, fromCache = false)
         }
     }
 
@@ -543,7 +541,11 @@ private fun AboutPage() {
             OilSettingsDivider()
             OilSettingsRow(
                 title = "检查更新",
-                summary = if (checking) "正在检查…" else "当前版本 " + versionName,
+                summary = if (checking) {
+                    "正在检查…"
+                } else {
+                    "当前版本 $versionName · 检查结果缓存 6 小时"
+                },
                 trailing = if (checking) {
                     {
                         OilText(
@@ -563,9 +565,10 @@ private fun AboutPage() {
         }
         OilHintText(
             "隐私说明：账目、分类、预算、周期账单全部存放在本机数据库，本 App 不设服务器、不做账号体系、不上传统计数据。\n" +
-                "以下两种情况才会产生网络请求，且只发往你自己填写的地址：\n" +
+                "以下操作会产生网络请求：\n" +
                 "1）配置 AI 模型后使用识图记账，截图会发给你选的模型服务商；\n" +
                 "2）配置 WebDAV 后手动备份或恢复，账目 JSON 会发给你填的网盘。\n" +
+                "3）在关于页手动检查更新，只访问 GitHub Releases，并缓存检查结果 6 小时。\n" +
                 "卸载 App 或清除应用数据会一并删除本机账目，建议先导出或备份。",
         )
     }
@@ -573,10 +576,8 @@ private fun AboutPage() {
     val info = updateInfo
     OilDialog(
         show = info != null,
-        onDismissRequest = { if (!downloading) updateInfo = null },
-        dismissEnabled = !downloading,
+        onDismissRequest = { updateInfo = null },
         title = "发现新版本 " + (info?.versionName ?: ""),
-        summary = if (downloading) "正在下载 " + (progress * 100).toInt() + "%" else null,
     ) {
         if (info != null) {
             OilText(
@@ -595,37 +596,21 @@ private fun AboutPage() {
             ) {
                 OilButton(
                     text = "稍后",
-                    onClick = { if (!downloading) updateInfo = null },
+                    onClick = { updateInfo = null },
                     modifier = Modifier.weight(1f),
                     variant = OilButtonVariant.Secondary,
-                    enabled = !downloading,
                 )
                 OilButton(
-                    text = if (downloading) "下载中 " + (progress * 100).toInt() + "%" else "立即更新",
+                    text = "浏览器打开下载页",
                     onClick = {
-                        val apk = downloadedApk
-                        if (apk != null) {
-                            if (ApkInstaller.canInstall(context)) {
-                                ApkInstaller.install(context, apk)
-                            } else {
-                                ApkInstaller.openInstallPermission(context)
-                            }
+                        val url = info.releaseUrl.ifBlank { UpdateChecker.RELEASES_PAGE_URL }
+                        if (ReleaseBrowser.open(context, url)) {
+                            updateInfo = null
                         } else {
-                            startDownload(info)
+                            scope.launch { snackbar.show("无法打开浏览器，请检查系统浏览器") }
                         }
                     },
                     modifier = Modifier.weight(1f),
-                    loading = downloading,
-                    enabled = !downloading,
-                )
-            }
-            failedUrl?.let { url ->
-                Spacer(Modifier.height(8.dp))
-                OilButton(
-                    text = "用浏览器打开下载页",
-                    onClick = { ApkInstaller.openInBrowser(context, url) },
-                    modifier = Modifier.fillMaxWidth(),
-                    variant = OilButtonVariant.Secondary,
                 )
             }
         }

@@ -1,5 +1,7 @@
 package com.eta.autoledger.settings
 
+import androidx.compose.runtime.saveable.SaverScope
+import com.eta.autoledger.data.RuleEntity
 import com.eta.autoledger.data.RuleType
 import com.eta.autoledger.data.RuleEngine
 import kotlinx.coroutines.runBlocking
@@ -12,6 +14,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RulePatternBuilderTest {
+
+    @Test
+    fun `规则实体 Saver 可完整恢复编辑上下文`() {
+        val original = RuleEntity(
+            id = "notice/com.tencent.mm/saved",
+            app = "com.tencent.mm",
+            type = RuleType.NOTICE,
+            name = "保存中的规则",
+            creator = RuleEntity.CREATOR_USER,
+            patternJson = "{\"v\":3}",
+            enabled = false,
+            autoRecord = true,
+            updatedAt = 123456L,
+        )
+        val scope = object : SaverScope {
+            override fun canBeSaved(value: Any): Boolean = true
+        }
+
+        val saved = with(RuleEntitySaver) { scope.save(original) }
+        assertNotNull(saved)
+        assertEquals(original, RuleEntitySaver.restore(saved!!))
+    }
+
+    @Test
+    fun `规则实体 Saver 对缺失或损坏状态安全回退`() {
+        assertNull(RuleEntitySaver.restore(emptyList<Any?>()))
+        assertNull(RuleEntitySaver.restore(listOf<Any?>("broken")))
+    }
 
     @Test
     fun `商户与备注写入v3规则契约和必填能力`() {

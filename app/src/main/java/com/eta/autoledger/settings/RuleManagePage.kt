@@ -41,11 +41,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +65,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.data.LedgerDatabase
 import com.eta.autoledger.data.CategoryStore
@@ -129,6 +133,43 @@ private val MERCHANT_TEMPLATE_AMOUNT_PATTERNS = listOf(
     MoneyPatterns.WITH_SYMBOL,
 )
 
+internal val RuleEntitySaver = listSaver<RuleEntity?, Any?>(
+    save = { rule ->
+        if (rule == null) {
+            emptyList()
+        } else {
+            listOf(
+                rule.id,
+                rule.app ?: "",
+                rule.type,
+                rule.name,
+                rule.creator,
+                rule.patternJson,
+                rule.enabled,
+                rule.autoRecord,
+                rule.updatedAt,
+            )
+        }
+    },
+    restore = { values ->
+        runCatching {
+            if (values.isEmpty()) return@runCatching null
+            require(values.size == 9) { "规则恢复状态版本不兼容" }
+            RuleEntity(
+                id = values[0] as String,
+                app = (values[1] as String).ifBlank { null },
+                type = values[2] as String,
+                name = values[3] as String,
+                creator = values[4] as String,
+                patternJson = values[5] as String,
+                enabled = values[6] as Boolean,
+                autoRecord = values[7] as Boolean,
+                updatedAt = values[8] as Long,
+            )
+        }.getOrNull()
+    },
+)
+
 @Composable
 fun RuleManagePage() {
     val context = LocalContext.current
@@ -136,21 +177,62 @@ fun RuleManagePage() {
     val prefs = remember(context) { AppPrefs.get(context) }
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
+    val ruleViewModel: RuleManageViewModel = viewModel()
+    val mutationBusy by ruleViewModel.busy.collectAsState()
+    val mutationEvent by ruleViewModel.event.collectAsState()
     val dimens = LocalDimens.current
 
     var rules by remember { mutableStateOf<List<RuleEntity>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var tab by remember { mutableIntStateOf(0) }
+    var reloadKey by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
 
-    var editorShow by remember { mutableStateOf(false) }
-    var editorSeed by remember { mutableStateOf<RuleEntity?>(null) }
-    var editorPreset by remember { mutableStateOf(RuleEditorPreset.BLANK) }
-    var templatePickerShow by remember { mutableStateOf(false) }
+    var editorShow by rememberSaveable { mutableStateOf(false) }
+    var editorSeed by rememberSaveable(stateSaver = RuleEntitySaver) {
+        mutableStateOf<RuleEntity?>(null)
+    }
+    var editorPresetName by rememberSaveable { mutableStateOf(RuleEditorPreset.BLANK.name) }
+    val editorPreset = runCatching { RuleEditorPreset.valueOf(editorPresetName) }
+        .getOrDefault(RuleEditorPreset.BLANK)
+    var templatePickerShow by rememberSaveable { mutableStateOf(false) }
+    var editorSessionId by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(reloadKey) {
         rules = withContext(Dispatchers.IO) { dao.getAll() }
         loaded = true
+    }
+
+    LaunchedEffect(mutationEvent) {
+        mutationEvent?.let { event ->
+            when (event) {
+                is RuleMutationEvent.Saved -> {
+                    reloadKey++
+                    if (event.editorSessionId == editorSessionId) {
+                        editorShow = false
+                        editorSessionId = ""
+                    }
+                    scope.launch { snackbar.show("已保存「${event.ruleName}」") }
+                }
+                is RuleMutationEvent.Deleted -> {
+                    reloadKey++
+                    if (event.editorSessionId == editorSessionId) {
+                        editorShow = false
+                        editorSessionId = ""
+                    }
+                    scope.launch { snackbar.show("已删除「${event.ruleName}」") }
+                }
+                is RuleMutationEvent.Toggled -> {
+                    reloadKey++
+                    scope.launch {
+                        snackbar.show(if (event.enabled) "已启用规则" else "已停用规则")
+                    }
+                }
+                is RuleMutationEvent.Failed -> {
+                    scope.launch { snackbar.showLong("规则操作失败：${event.message}") }
+                }
+            }
+            ruleViewModel.acknowledge()
+        }
     }
 
     val systemRules = rules.filter { it.creator == RuleEntity.CREATOR_SYSTEM }
@@ -165,16 +247,6 @@ fun RuleManagePage() {
         0 -> "系统规则由内置规则库维护，只能启停。"
         1 -> "自定义解析规则，可新建、编辑、测试与删除。"
         else -> "维护所有短信与通知共用的拦截词和强制认账词。"
-    }
-
-    fun toggle(rule: RuleEntity, next: Boolean) {
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                dao.upsert(rule.copy(enabled = next, updatedAt = System.currentTimeMillis()))
-            }
-            RuleEngine.invalidate()
-            reloadKey++
-        }
     }
 
     OilSettingsPageColumn {
@@ -236,11 +308,16 @@ fun RuleManagePage() {
                         if (index > 0) OilSettingsDivider()
                         RuleRow(
                             rule = rule,
-                            onToggle = { toggle(rule, it) },
+                            onToggle = {
+                                if (!ruleViewModel.toggle(rule, it)) {
+                                    scope.launch { snackbar.show("正在处理另一项规则操作") }
+                                }
+                            },
                             onEdit = if (rule.creator == RuleEntity.CREATOR_USER) {
                                 {
                                     editorSeed = rule
-                                    editorPreset = RuleEditorPreset.BLANK
+                                    editorPresetName = RuleEditorPreset.BLANK.name
+                                    editorSessionId = UUID.randomUUID().toString()
                                     editorShow = true
                                 }
                             } else {
@@ -262,23 +339,19 @@ fun RuleManagePage() {
         show = editorShow,
         seed = editorSeed,
         preset = editorPreset,
-        onDismiss = { editorShow = false },
-        onSave = { rule ->
+        saving = mutationBusy,
+        onDismiss = {
             editorShow = false
-            scope.launch {
-                withContext(Dispatchers.IO) { dao.upsert(rule) }
-                RuleEngine.invalidate()
-                reloadKey++
-                snackbar.show("已保存「${rule.name}」")
+            editorSessionId = ""
+        },
+        onSave = { rule ->
+            if (!ruleViewModel.save(rule, editorSessionId)) {
+                scope.launch { snackbar.show("正在处理另一项规则操作") }
             }
         },
         onDelete = { rule ->
-            editorShow = false
-            scope.launch {
-                val removed = withContext(Dispatchers.IO) { dao.deleteUserRule(rule.id) }
-                RuleEngine.invalidate()
-                reloadKey++
-                snackbar.show(if (removed > 0) "已删除「${rule.name}」" else "系统规则不可删除")
+            if (!ruleViewModel.delete(rule, editorSessionId)) {
+                scope.launch { snackbar.show("正在处理另一项规则操作") }
             }
         },
     )
@@ -289,7 +362,8 @@ fun RuleManagePage() {
         onChoose = { preset ->
             templatePickerShow = false
             editorSeed = null
-            editorPreset = preset
+            editorPresetName = preset.name
+            editorSessionId = UUID.randomUUID().toString()
             editorShow = true
         },
     )
@@ -301,9 +375,9 @@ private fun GlobalWordLibraryContent(prefs: AppPrefs) {
     val dimens = LocalDimens.current
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
-    var ignoreInput by remember { mutableStateOf("") }
-    var forceInput by remember { mutableStateOf("") }
-    var resetConfirm by remember { mutableStateOf(false) }
+    var ignoreInput by rememberSaveable { mutableStateOf("") }
+    var forceInput by rememberSaveable { mutableStateOf("") }
+    var resetConfirm by rememberSaveable { mutableStateOf(false) }
 
     OilHintText("此处的拦截词和认账词优先级最高，会直接决定 App 是否启动后续的解析。")
 
@@ -788,6 +862,7 @@ private fun AdvancedAmountSection(
 @Composable
 private fun MerchantRuleDialog(
     show: Boolean,
+    saving: Boolean,
     onDismiss: () -> Unit,
     onSave: (RuleEntity) -> Unit,
 ) {
@@ -795,9 +870,9 @@ private fun MerchantRuleDialog(
     val categories = remember(show, context) {
         CategoryStore.names(context, 0).ifEmpty { listOf("其他") }
     }
-    var merchantText by remember(show) { mutableStateOf("") }
-    var selectedCategory by remember(show) { mutableStateOf("") }
-    var error by remember(show) { mutableStateOf<String?>(null) }
+    var merchantText by rememberSaveable(show) { mutableStateOf("") }
+    var selectedCategory by rememberSaveable(show) { mutableStateOf("") }
+    var error by rememberSaveable(show) { mutableStateOf<String?>(null) }
     val merchantTokens = tokens(merchantText)
 
     OilDialog(
@@ -805,7 +880,8 @@ private fun MerchantRuleDialog(
         maxWidth = 520.dp,
         outsideMargin = DpSize(20.dp, 24.dp),
         panelColor = OilTheme.colors.surface,
-        onDismissRequest = onDismiss,
+        dismissEnabled = !saving,
+        onDismissRequest = { if (!saving) onDismiss() },
     ) {
         Column(
             modifier = Modifier
@@ -883,12 +959,18 @@ private fun MerchantRuleDialog(
 
             Spacer(Modifier.height(OilTheme.dimens.gap))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DialogButton(text = "取消", primary = false, modifier = Modifier.weight(1f), onClick = onDismiss)
+                DialogButton(
+                    text = "取消",
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                    enabled = !saving,
+                    onClick = onDismiss,
+                )
                 DialogButton(
                     text = "保存",
                     primary = true,
                     modifier = Modifier.weight(1f),
-                    enabled = merchantTokens.isNotEmpty() && selectedCategory.isNotBlank(),
+                    enabled = !saving && merchantTokens.isNotEmpty() && selectedCategory.isNotBlank(),
                     onClick = {
                         val built = buildMerchantTemplateRule(merchantTokens, selectedCategory)
                         val rule = built.first
@@ -910,6 +992,7 @@ private fun RuleEditorDialog(
     show: Boolean,
     seed: RuleEntity?,
     preset: RuleEditorPreset,
+    saving: Boolean,
     onDismiss: () -> Unit,
     onSave: (RuleEntity) -> Unit,
     onDelete: (RuleEntity) -> Unit,
@@ -918,6 +1001,7 @@ private fun RuleEditorDialog(
     if (preset == RuleEditorPreset.MERCHANT) {
         MerchantRuleDialog(
             show = show,
+            saving = saving,
             onDismiss = onDismiss,
             onSave = onSave,
         )
@@ -926,34 +1010,34 @@ private fun RuleEditorDialog(
     val scope = rememberCoroutineScope()
     val initial = remember(show, seed) { readRuleFields(seed) }
 
-    var name by remember(show, seed) { mutableStateOf(seed?.name ?: "") }
-    var type by remember(show, seed) {
+    var name by rememberSaveable(show, seed?.id) { mutableStateOf(seed?.name ?: "") }
+    var type by rememberSaveable(show, seed?.id) {
         mutableStateOf(seed?.type ?: RuleType.SMS)
     }
-    var app by remember(show, seed) { mutableStateOf(seed?.app ?: "") }
-    var autoRecord by remember(show, seed) { mutableStateOf(seed?.autoRecord ?: true) }
-    var amountText by remember(show, seed) {
+    var app by rememberSaveable(show, seed?.id) { mutableStateOf(seed?.app ?: "") }
+    var autoRecord by rememberSaveable(show, seed?.id) { mutableStateOf(seed?.autoRecord ?: true) }
+    var amountText by rememberSaveable(show, seed?.id) {
         mutableStateOf(initial.amount.ifEmpty { listOf(DEFAULT_AMOUNT_REGEX) }.joinToString("\n"))
     }
-    var expenseText by remember(show, seed) { mutableStateOf(initial.expense.joinToString("，")) }
-    var incomeText by remember(show, seed) { mutableStateOf(initial.income.joinToString("，")) }
-    var blockText by remember(show, seed) { mutableStateOf(initial.block.joinToString("，")) }
-    var merchantText by remember(show, seed) { mutableStateOf(initial.merchant.joinToString("，")) }
-    var noteMode by remember(show, seed) {
+    var expenseText by rememberSaveable(show, seed?.id) { mutableStateOf(initial.expense.joinToString("，")) }
+    var incomeText by rememberSaveable(show, seed?.id) { mutableStateOf(initial.income.joinToString("，")) }
+    var blockText by rememberSaveable(show, seed?.id) { mutableStateOf(initial.block.joinToString("，")) }
+    var merchantText by rememberSaveable(show, seed?.id) { mutableStateOf(initial.merchant.joinToString("，")) }
+    var noteMode by rememberSaveable(show, seed?.id) {
         mutableStateOf(
             initial.note?.let { initial.noteMode ?: RuleNoteTemplate.normalizeMode(null, it) }
                 ?: NOTE_MODE_RAW,
         )
     }
-    var noteText by remember(show, seed) { mutableStateOf(initial.note.orEmpty()) }
-    var catsText by remember(show, seed) { mutableStateOf(formatCategories(initial.categories)) }
-    var direction by remember(show, seed) { mutableStateOf(initial.direction ?: "") }
-    var testBody by remember(show) { mutableStateOf("") }
-    var testResult by remember(show) { mutableStateOf<String?>(null) }
-    var testPassed by remember(show) { mutableStateOf<Boolean?>(null) }
-    var previewRequest by remember(show) { mutableIntStateOf(0) }
-    var error by remember(show) { mutableStateOf<String?>(null) }
-    var advancedExpanded by remember(show, seed, preset) {
+    var noteText by rememberSaveable(show, seed?.id) { mutableStateOf(initial.note.orEmpty()) }
+    var catsText by rememberSaveable(show, seed?.id) { mutableStateOf(formatCategories(initial.categories)) }
+    var direction by rememberSaveable(show, seed?.id) { mutableStateOf(initial.direction ?: "") }
+    var testBody by rememberSaveable(show) { mutableStateOf("") }
+    var testResult by rememberSaveable(show) { mutableStateOf<String?>(null) }
+    var testPassed by rememberSaveable(show) { mutableStateOf<Boolean?>(null) }
+    var previewRequest by rememberSaveable(show) { mutableIntStateOf(0) }
+    var error by rememberSaveable(show) { mutableStateOf<String?>(null) }
+    var advancedExpanded by rememberSaveable(show, seed?.id, preset.name) {
         mutableStateOf(preset == RuleEditorPreset.ADVANCED_REGEX)
     }
 
@@ -984,7 +1068,8 @@ private fun RuleEditorDialog(
         maxWidth = 520.dp,
         outsideMargin = DpSize(20.dp, 24.dp),
         panelColor = OilTheme.colors.surface,
-        onDismissRequest = onDismiss,
+        dismissEnabled = !saving,
+        onDismissRequest = { if (!saving) onDismiss() },
     ) {
         Column(
             modifier = Modifier
@@ -1269,16 +1354,24 @@ private fun RuleEditorDialog(
                     primary = false,
                     danger = true,
                     modifier = Modifier.fillMaxWidth(),
+                    enabled = !saving,
                     onClick = { onDelete(seed) },
                 )
                 Spacer(Modifier.height(OilTheme.dimens.gapSmall))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DialogButton(text = "取消", primary = false, modifier = Modifier.weight(1f), onClick = onDismiss)
+                DialogButton(
+                    text = "取消",
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                    enabled = !saving,
+                    onClick = onDismiss,
+                )
                 DialogButton(
                     text = "保存",
                     primary = true,
                     modifier = Modifier.weight(1f),
+                    enabled = !saving,
                     onClick = {
                         val built = buildUserRule(
                             seed = seed,

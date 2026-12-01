@@ -30,6 +30,9 @@
 | `ReportShareExportTest` | GraphicsLayer 非空截图与 FileProvider URI 可读性 |
 | `AppDateFormatsTest` | 统一日期格式 |
 | `CategoryDisplayTest` | 分类展示映射 |
+| `UpdateCheckerTest` | GitHub Release 解析、版本比较和 6 小时缓存边界 |
+| `UpdateCheckCacheInstrumentedTest` | 真实 SharedPreferences 缓存与失败不缓存 |
+| `MerchantRuleInstrumentedTest` | 真实 Room 商户规则命中与备注输出 |
 
 ## 3. 本地运行
 
@@ -43,6 +46,12 @@
 
 ```powershell
 .\gradlew.bat :app:testDebugUnitTest --tests "com.eta.autoledger.data.RuleEngineTest"
+```
+
+连接测试，覆盖真实通知、规则 Room 命中、更新缓存和分享文件 URI：
+
+```powershell
+.\gradlew.bat :app:connectedDebugAndroidTest
 ```
 
 测试报告：
@@ -96,8 +105,8 @@ bash tools/check-ui-consistency.sh
 `app/build.gradle.kts` 当前默认值：
 
 ```kotlin
-val defaultVersionCode = 1301
-val defaultVersionName = "1.3.1"
+val defaultVersionCode = 1302
+val defaultVersionName = "1.3.2"
 ```
 
 CI 规则：
@@ -113,8 +122,8 @@ Release 由 `softprops/action-gh-release@v2` 创建或更新：
 
 - APK 直接作为 Release Asset。
 - 不使用 ZIP 包装。
-- 普通 `main` 构建的默认版本名为 `1.3.1`。
-- `v1.3.1` 的标题为 `AutoLedger v1.3.1`。
+- 普通 `main` 构建的默认版本名为 `1.3.2`。
+- `v1.3.2` 的标题为 `AutoLedger v1.3.2`。
 - Tag 构建使用真实 Tag。
 - Release Notes 自动生成。
 
@@ -159,5 +168,5 @@ R1 至 R3 违规必须修复。R4 至 R7 警告需要判断是否为本轮新增
 - `main` 是否真的收到 push。
 - Workflow 是否被并发取消。
 - 构建是否在测试或门禁步骤失败。
-- Release Tag 是否仍为 `v1.3.1`。
+- Release Tag 是否仍为 `v1.3.2`。
 - `contents: write` 权限是否被仓库策略覆盖。

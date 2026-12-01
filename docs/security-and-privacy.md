@@ -9,7 +9,7 @@ AutoLedger 不提供自有服务器，不要求账号。
 - 账单和设置默认保存在设备。
 - AI 文本与图片只在用户主动调用 AI 时发送到用户配置的 Endpoint。
 - WebDAV JSON 只在用户主动备份或恢复时传输。
-- 应用名称、版本和发布信息由 GitHub 公开仓库提供。
+- 应用名称、版本和发布信息由 GitHub 公开仓库提供。手动检查更新只请求 GitHub Releases API，成功结果在本地缓存 6 小时。
 
 ## 2. 本地存储
 
@@ -17,6 +17,7 @@ AutoLedger 不提供自有服务器，不要求账号。
 | --- | --- |
 | 账目 | Room `auto_ledger.db` |
 | 普通设置 | SharedPreferences `auto_ledger` |
+| 更新检查缓存 | SharedPreferences `update_check_cache`，只保存成功检查的时间、版本、更新日志和 Release 地址，6 小时后失效 |
 | 二级分类 | SharedPreferences `auto_ledger` |
 | AI Key | EncryptedSharedPreferences `auto_ledger_secure` |
 | WebDAV 用户名/密码 | EncryptedSharedPreferences `auto_ledger_secure` |

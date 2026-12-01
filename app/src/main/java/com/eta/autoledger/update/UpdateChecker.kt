@@ -4,6 +4,7 @@ import android.util.Log
 import com.eta.autoledger.BuildConfig
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -12,7 +13,6 @@ import org.json.JSONObject
 data class UpdateInfo(
     val versionName: String,
     val changelog: String,
-    val apkUrl: String,
     val releaseUrl: String,
 )
 
@@ -28,6 +28,7 @@ object UpdateChecker {
     private const val API_URL =
         "https://api.github.com/repos/yuanxing109/auto-ledger/releases/latest"
     private const val TIMEOUT_MS = 12_000
+    private val STABLE_VERSION = Regex("""^\d+(?:\.\d+){1,3}$""")
 
     /** Releases 网页地址，供限流或下载失败时用浏览器兜底。 */
     const val RELEASES_PAGE_URL =
@@ -46,11 +47,14 @@ object UpdateChecker {
     /** 当前安装的版本名，例如 1.2.2。 */
     fun currentVersion(): String = BuildConfig.VERSION_NAME
 
-    suspend fun check(): Result = runCatching {
-        // 网络与解析都必须离开主线程；调用方多为 Compose 的 rememberCoroutineScope
-        val json = withContext(Dispatchers.IO) { fetchReleaseJson() }
-        parseRelease(json)
-    }.getOrElse { error ->
+    suspend fun check(): Result = try {
+        // 抓取与 JSON 解析都留在 IO 线程，主线程只处理最终 UI 状态。
+        withContext(Dispatchers.IO) {
+            parseRelease(fetchReleaseJson())
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
         Log.w(TAG, "检查更新失败", error)
         failureFor((error as? HttpStatusException)?.code)
     }
@@ -71,6 +75,7 @@ object UpdateChecker {
             connectTimeout = TIMEOUT_MS
             readTimeout = TIMEOUT_MS
             setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2026-03-10")
             setRequestProperty("User-Agent", "AutoLedger-Android")
         }
         return try {
@@ -93,35 +98,22 @@ object UpdateChecker {
         val tag = json.optString("tag_name").trim()
         if (tag.isEmpty()) return Result.Failed("发布信息缺少版本号")
         val remoteVersion = tag.removePrefix("v").removePrefix("V").trim()
+        if (!STABLE_VERSION.matches(remoteVersion)) {
+            return Result.Failed("发布版本号格式异常")
+        }
 
         val releaseUrl = json.optString("html_url").trim()
+            .ifBlank { RELEASES_PAGE_URL }
         val changelog = json.optString("body").trim()
-        val apkUrl = findApkUrl(json)
-
         if (!isNewer(remoteVersion, currentVersion())) return Result.UpToDate
-        if (apkUrl.isBlank()) return Result.Failed("该版本未提供 APK 安装包")
 
         return Result.Available(
             UpdateInfo(
                 versionName = remoteVersion,
                 changelog = changelog,
-                apkUrl = apkUrl,
                 releaseUrl = releaseUrl,
             ),
         )
-    }
-
-    /** 从 assets 里挑第一个 .apk 的浏览器下载地址。 */
-    private fun findApkUrl(json: JSONObject): String {
-        val assets = json.optJSONArray("assets") ?: return ""
-        for (index in 0 until assets.length()) {
-            val asset = assets.optJSONObject(index) ?: continue
-            val name = asset.optString("name")
-            if (!name.endsWith(".apk", ignoreCase = true)) continue
-            val download = asset.optString("browser_download_url").trim()
-            if (download.isNotBlank()) return download
-        }
-        return ""
     }
 
     /**

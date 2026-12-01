@@ -24,6 +24,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import com.eta.autoledger.ui.rememberMotionDuration
 import com.eta.autoledger.ui.components.OilDialog
+import com.eta.autoledger.ui.components.OilDialogTransition
 import com.eta.autoledger.ui.components.OilButton
 import com.eta.autoledger.ui.components.OilButtonVariant
 import com.eta.autoledger.ui.components.OilIconBadge
@@ -497,6 +498,7 @@ private fun AiActionSheet(
     OilDialog(
         show = show,
         align = Alignment.BottomCenter,
+        transition = OilDialogTransition.SlideFromBottom,
         widthFraction = 1f,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         outsideMargin = DpSize(0.dp, 0.dp),

@@ -45,8 +45,8 @@ fun OilChoiceChip(
     text: String,
     selected: Boolean,
     onClick: () -> Unit,
-    icon: String? = null,
     modifier: Modifier = Modifier,
+    icon: String? = null,
     role: Role? = null,
 ) {
     val colors = OilTheme.colors

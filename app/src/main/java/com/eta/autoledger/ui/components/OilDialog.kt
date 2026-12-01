@@ -8,6 +8,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +50,12 @@ import androidx.compose.ui.window.DialogProperties
 import com.eta.autoledger.ui.rememberMotionDuration
 import com.eta.autoledger.ui.theme.OilTheme
 
+enum class OilDialogTransition {
+    Scale,
+    SlideFromBottom,
+    SlideFromEnd,
+}
+
 /**
  * Oil UI 弹窗容器。
  *
@@ -69,6 +79,7 @@ fun OilDialog(
     widthFraction: Float? = null,
     heightFraction: Float? = null,
     panelColor: Color? = null,
+    transition: OilDialogTransition = OilDialogTransition.Scale,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = OilTheme.colors
@@ -121,16 +132,26 @@ fun OilDialog(
                         ),
                 )
             }
-            AnimatedVisibility(
-                visibleState = visibleState,
-                enter = fadeIn(tween(enterMillis)) + scaleIn(
+            val enterMotion = when (transition) {
+                OilDialogTransition.Scale -> scaleIn(
                     animationSpec = tween(enterMillis),
                     initialScale = 0.96f,
-                ),
-                exit = fadeOut(tween(exitMillis)) + scaleOut(
+                )
+                OilDialogTransition.SlideFromBottom -> slideInVertically(tween(enterMillis)) { it }
+                OilDialogTransition.SlideFromEnd -> slideInHorizontally(tween(enterMillis)) { it }
+            }
+            val exitMotion = when (transition) {
+                OilDialogTransition.Scale -> scaleOut(
                     animationSpec = tween(exitMillis),
                     targetScale = 0.96f,
-                ),
+                )
+                OilDialogTransition.SlideFromBottom -> slideOutVertically(tween(exitMillis)) { it }
+                OilDialogTransition.SlideFromEnd -> slideOutHorizontally(tween(exitMillis)) { it }
+            }
+            AnimatedVisibility(
+                visibleState = visibleState,
+                enter = fadeIn(tween(enterMillis)) + enterMotion,
+                exit = fadeOut(tween(exitMillis)) + exitMotion,
             ) {
                 val panelShape = shape ?: OilTheme.shapes.dialog
                 Column(

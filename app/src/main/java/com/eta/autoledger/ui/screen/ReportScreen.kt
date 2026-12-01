@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -65,6 +66,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -85,6 +87,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -119,6 +122,11 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.roundToInt
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.round
 private val CurrentColors get() = OilPalette.of(OilTheme.dark)
 private val TextPrimary: Color get() = CurrentColors.ink
 private val TextSecondary: Color get() = CurrentColors.inkMuted
@@ -199,11 +207,47 @@ private data class TrendPoint(
     val bucketKey: String? = null,
 )
 
-/** 图表纵轴刻度：始终输出取整后的纯数字（带千分位），不做「千/万」缩写。 */
-private fun formatCompactAxisValue(value: Double): String {
-    // 小额区间（<10 元）保留一位小数，否则 0.5/0.8 这类刻度会全部取整成 0 或 1
-    return if (value >= 10.0 || value == 0.0) "%,.0f".format(value)
-    else "%,.1f".format(value)
+/** 图表纵轴刻度：始终输出纯数字（带千分位），不做「千/万」缩写。 */
+internal fun formatAxisValue(value: Double, step: Double = 1.0): String {
+    val decimals = when {
+        step >= 1.0 -> 0
+        kotlin.math.abs(step * 10.0 - round(step * 10.0)) < 0.0001 -> 1
+        else -> 2
+    }
+    return when (decimals) {
+        0 -> "%,.0f".format(value)
+        1 -> "%,.1f".format(value)
+        else -> "%,.2f".format(value)
+    }
+}
+
+@Immutable
+internal data class ChartAxisScale(
+    val step: Double,
+    val maximum: Double,
+    val intervals: Int,
+)
+
+/** 选 1/2/2.5/5 × 10ⁿ 的整齐间隔，避免出现 781、1,563 这类刻度。 */
+internal fun niceChartAxisScale(rawMaximum: Double, targetIntervals: Int = 4): ChartAxisScale {
+    val safeMaximum = rawMaximum.coerceAtLeast(1.0)
+    val intervals = targetIntervals.coerceIn(2, 6)
+    val roughStep = safeMaximum / intervals
+    val magnitude = 10.0.pow(floor(log10(roughStep)))
+    val normalized = roughStep / magnitude
+    val niceNormalized = when {
+        normalized <= 1.0 -> 1.0
+        normalized <= 2.0 -> 2.0
+        normalized <= 2.5 -> 2.5
+        normalized <= 5.0 -> 5.0
+        else -> 10.0
+    }
+    val step = niceNormalized * magnitude
+    return ChartAxisScale(
+        step = step,
+        maximum = ceil(safeMaximum / step) * step,
+        intervals = intervals,
+    )
 }
 
 /** 横轴最多显示约 6 个非重叠标签，按数据点间隔抽样。 */
@@ -601,7 +645,7 @@ fun ReportScreen(
                         )
                     }
 
-                    SummaryCard(data = frameData, tab = snapshot.tab, income = snapshot.income)
+                    SummaryCard(data = frameData, income = snapshot.income)
 
                     Column(
                         modifier = Modifier
@@ -628,18 +672,22 @@ fun ReportScreen(
                                 title = "趋势图表",
                             )
                         }
-                        if (frameData.trend.isEmpty() && frameData.bars.isEmpty()) {
-                            TrendEmptyCard()
-                        } else {
+                        if (frameData.trend.isNotEmpty()) {
                             LineCard(data = frameData, income = snapshot.income)
+                        }
+                        if (frameData.bars.isNotEmpty()) {
                             BarCard(
                                 data = frameData,
                                 income = snapshot.income,
+                                animate = !reportCaptureActive,
                                 selectedBucketKey = linkedBarPoint?.bucketKey,
                                 onBarSelected = { point ->
                                     linkedBarPoint = point
                                 },
                             )
+                        }
+                        if (frameData.trend.isEmpty() && frameData.bars.isEmpty()) {
+                            TrendEmptyCard()
                         }
                         if (chartsCaptureActive) ShareWatermark()
                     }
@@ -961,43 +1009,47 @@ private fun Sparkle() {
 }
 
 @Composable
-private fun SummaryCard(data: ReportData, tab: Int, income: Boolean) {
+private fun SummaryCard(data: ReportData, income: Boolean) {
+    val compareColor = when {
+        data.changeAmount == 0.0 -> TextSecondary
+        income -> if (data.changeAmount > 0) CurrentColors.income else CurrentColors.expense
+        else -> if (data.changeAmount > 0) CurrentColors.expense else CurrentColors.income
+    }
+    val balanceColor = when {
+        data.balance > 0 -> CurrentColors.income
+        data.balance < 0 -> CurrentColors.expense
+        else -> TextSecondary
+    }
     ReportCard {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row {
-                SummaryCell(
-                    label = "${data.periodName}${if (income) "收入" else "支出"}（元）",
-                    value = "%,.2f".format(data.total),
-                    valueColor = TextPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                SummaryCell(
-                    label = "日均${if (income) "收入" else "支出"}（元）",
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)) {
+            OilText(
+                text = "${data.periodName}${if (income) "收入" else "支出"}（元）",
+                style = OilTheme.typography.caption,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(3.dp))
+            OilText(
+                text = "%,.2f".format(data.total),
+                style = OilTheme.typography.heroAmount,
+                color = TextPrimary,
+            )
+            Spacer(Modifier.height(11.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SummaryMetric(
+                    label = "日均",
                     value = "%,.2f".format(data.dailyAvg),
-                    valueColor = TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row {
-                SummaryCell(
-                    label = "${data.compareLabel}${if (income) "收入" else "支出"}（元）",
+                SummaryMetric(
+                    label = data.compareLabel,
                     value = "%+,.2f".format(data.changeAmount),
-                    valueColor = when {
-                        data.changeAmount > 0 -> CurrentColors.accent
-                        data.changeAmount < 0 -> CurrentColors.expense
-                        else -> TextSecondary
-                    },
+                    valueColor = compareColor,
                     modifier = Modifier.weight(1f),
                 )
-                SummaryCell(
-                    label = "收支结余（元）",
+                SummaryMetric(
+                    label = "结余",
                     value = "%+,.2f".format(data.balance),
-                    valueColor = when {
-                        data.balance > 0 -> CurrentColors.accent
-                        data.balance < 0 -> CurrentColors.expense
-                        else -> TextSecondary
-                    },
+                    valueColor = balanceColor,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1006,25 +1058,16 @@ private fun SummaryCard(data: ReportData, tab: Int, income: Boolean) {
 }
 
 @Composable
-private fun SummaryCell(
+private fun SummaryMetric(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
     valueColor: Color = TextPrimary,
 ) {
     Column(modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(width = 3.dp, height = 12.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(CurrentColors.accent),
-            )
-            Spacer(Modifier.width(5.dp))
-            OilText(text = label, style = OilTheme.typography.caption, color = TextSecondary)
-        }
-        Spacer(Modifier.height(4.dp))
-        OilText(text = value, style = OilTheme.typography.listAmount, color = valueColor)
+        OilText(text = label, style = OilTheme.typography.caption, color = TextSecondary)
+        Spacer(Modifier.height(3.dp))
+        OilText(text = value, style = OilTheme.typography.metric, color = valueColor)
     }
 }
 
@@ -1055,7 +1098,7 @@ private fun LineCard(data: ReportData, income: Boolean) {
                 Spacer(Modifier.width(8.dp))
                 OilText(
                     text = "${data.periodName}趋势",
-                    style = OilTheme.typography.body.copy(color = TextPrimary),
+                    style = OilTheme.typography.bodyStrong.copy(color = TextPrimary),
                 )
             }
             Spacer(Modifier.height(5.dp))
@@ -1073,7 +1116,7 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
     val density = LocalDensity.current
     val padLeft = with(density) { 44.dp.toPx() }
     val padRight = with(density) { 8.dp.toPx() }
-    val padTop = with(density) { 12.dp.toPx() }
+    val padTop = with(density) { 24.dp.toPx() }
     val padBottom = with(density) { 8.dp.toPx() }
     val chartHeight = 138.dp
     var chartSize by remember { mutableStateOf(IntSize.Zero) }
@@ -1091,9 +1134,12 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
     )
     val bubbleWidth = with(density) { 108.dp.toPx() }
     val bubbleHeight = with(density) { 44.dp.toPx() }
+    val axisScale = remember(points) {
+        niceChartAxisScale(points.maxOfOrNull { it.value } ?: 1.0)
+    }
 
     fun xAt(index: Int): Float {
-        if (points.size <= 1) return padLeft
+        if (points.size <= 1) return padLeft + (chartSize.width - padLeft - padRight) / 2f
         return padLeft + index * (chartSize.width - padLeft - padRight) / (points.size - 1)
     }
 
@@ -1115,7 +1161,13 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
     }
 
     Column {
-        Box(modifier = Modifier.fillMaxWidth().height(chartHeight)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(chartHeight)
+                .clipToBounds()
+                .semantics { contentDescription = "${if (income) "收入" else "支出"}趋势折线图" },
+        ) {
             Canvas(
                 modifier = Modifier
                     .matchParentSize()
@@ -1134,15 +1186,15 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
                     },
             ) {
                 if (points.isEmpty() || chartSize.width == 0) return@Canvas
-                val max = (points.maxOfOrNull { it.value } ?: 1.0).coerceAtLeast(1.0)
+                val max = axisScale.maximum
                 drawLine(
                     color = gridColor,
                     start = Offset(padLeft, padTop),
                     end = Offset(padLeft, chartSize.height - padBottom),
                     strokeWidth = 1.dp.toPx(),
                 )
-                for (i in 0..4) {
-                    val value = max * i / 4.0
+                for (i in 0 until axisScale.intervals) {
+                    val value = axisScale.step * i
                     val y = yAt(value, max)
                     drawLine(
                         color = gridColor,
@@ -1150,7 +1202,7 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
                         end = Offset(chartSize.width - padRight, y),
                         strokeWidth = 1.dp.toPx(),
                     )
-                    val label = if (i == 0) "0" else formatCompactAxisValue(value)
+                    val label = if (i == 0) "0" else formatAxisValue(value, axisScale.step)
                     val layout = textMeasurer.measure(label, labelStyle)
                     drawText(
                         textLayoutResult = layout,
@@ -1190,7 +1242,7 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
 
             val index = selected ?: -1
             if (index >= 0 && chartSize.width > 0 && points.isNotEmpty()) {
-                val max = (points.maxOfOrNull { it.value } ?: 1.0).coerceAtLeast(1.0)
+                val max = axisScale.maximum
                 val px = xAt(index)
                 val py = yAt(points[index].value, max)
                 val left = (px - bubbleWidth / 2).coerceIn(0f, (chartSize.width - bubbleWidth).coerceAtLeast(0f))
@@ -1247,6 +1299,7 @@ private fun LineChart(points: List<TrendPoint>, income: Boolean) {
 private fun BarCard(
     data: ReportData,
     income: Boolean,
+    animate: Boolean,
     selectedBucketKey: String?,
     onBarSelected: (TrendPoint?) -> Unit,
 ) {
@@ -1257,7 +1310,7 @@ private fun BarCard(
                 Spacer(Modifier.width(8.dp))
                 OilText(
                     text = "${if (income) "收入" else "支出"}趋势",
-                    style = OilTheme.typography.body.copy(color = TextPrimary),
+                    style = OilTheme.typography.bodyStrong.copy(color = TextPrimary),
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -1267,6 +1320,7 @@ private fun BarCard(
                 BarChart(
                     points = data.bars,
                     income = income,
+                    animate = animate,
                     selectedBucketKey = selectedBucketKey,
                     onSelected = onBarSelected,
                 )
@@ -1279,6 +1333,7 @@ private fun BarCard(
 private fun BarChart(
     points: List<TrendPoint>,
     income: Boolean,
+    animate: Boolean,
     selectedBucketKey: String?,
     onSelected: (TrendPoint?) -> Unit,
 ) {
@@ -1294,6 +1349,7 @@ private fun BarChart(
     )
     val gridColor = CurrentColors.line
     val barColor = if (income) CurrentColors.income else CurrentColors.expense
+    val barMutedColor = if (income) CurrentColors.incomeMuted else CurrentColors.expenseMuted
     val padLeftDp = 44.dp
     val chartHeight = 138.dp
     var chartSize by remember { mutableStateOf(IntSize.Zero) }
@@ -1304,6 +1360,19 @@ private fun BarChart(
     }
     val bubbleWidth = with(density) { 126.dp.toPx() }
     val bubbleHeight = with(density) { 28.dp.toPx() }
+    val axisScale = remember(points) {
+        niceChartAxisScale(points.maxOfOrNull { it.value } ?: 1.0)
+    }
+    val growthDuration = rememberMotionDuration(220)
+    val growth = remember(points, animate) { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(points, animate, growthDuration) {
+        if (animate) {
+            growth.snapTo(0f)
+            growth.animateTo(1f, animationSpec = tween(growthDuration))
+        } else {
+            growth.snapTo(1f)
+        }
+    }
 
     fun barIndexAt(x: Float): Int {
         if (points.isEmpty() || chartSize.width == 0) return -1
@@ -1323,7 +1392,13 @@ private fun BarChart(
     }
 
     Column {
-        Box(modifier = Modifier.fillMaxWidth().height(chartHeight)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(chartHeight)
+                .clipToBounds()
+                .semantics { contentDescription = "${if (income) "收入" else "支出"}趋势柱状图" },
+        ) {
             Canvas(
                 modifier = Modifier
                     .matchParentSize()
@@ -1345,16 +1420,16 @@ private fun BarChart(
                 val left = padLeftDp.toPx()
                 val right = 4.dp.toPx()
                 val bottom = size.height - 6.dp.toPx()
-                val top = 6.dp.toPx()
-                val max = (points.maxOfOrNull { it.value } ?: 1.0).coerceAtLeast(1.0)
+                val top = 24.dp.toPx()
+                val max = axisScale.maximum
                 drawLine(
                     color = gridColor,
                     start = Offset(left, top),
                     end = Offset(left, bottom),
                     strokeWidth = 1.dp.toPx(),
                 )
-                for (i in 0..4) {
-                    val value = max * i / 4.0
+                for (i in 0 until axisScale.intervals) {
+                    val value = axisScale.step * i
                     val y = bottom - (value / max * (bottom - top)).toFloat()
                     drawLine(
                         color = gridColor,
@@ -1362,7 +1437,7 @@ private fun BarChart(
                         end = Offset(size.width - right, y),
                         strokeWidth = 1.dp.toPx(),
                     )
-                    val label = if (i == 0) "0" else formatCompactAxisValue(value)
+                    val label = if (i == 0) "0" else formatAxisValue(value, axisScale.step)
                     val layout = textMeasurer.measure(label, labelStyle)
                     drawText(
                         textLayoutResult = layout,
@@ -1373,14 +1448,14 @@ private fun BarChart(
                 val gap = 8.dp.toPx()
                 val plotWidth = size.width - left - right
                 val slotWidth = (plotWidth - gap * (points.size - 1)) / points.size
-                val barWidth = slotWidth * 0.81f
+                val barWidth = (slotWidth * 0.81f).coerceAtMost(64.dp.toPx())
                 val activeIndex = selected ?: -1
                 points.forEachIndexed { index, point ->
-                    val barHeight = (point.value / max * (bottom - top)).toFloat()
+                    val barHeight = (point.value / max * (bottom - top)).toFloat() * growth.value
                     val x = left + index * (slotWidth + gap) + (slotWidth - barWidth) / 2f
                     val isActive = index == activeIndex
                     drawRoundRect(
-                        color = if (isActive) barColor else CurrentColors.chartMuted,
+                        color = if (isActive) barColor else barMutedColor,
                         topLeft = Offset(x, bottom - barHeight),
                         size = Size(barWidth, barHeight),
                         cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
@@ -1394,12 +1469,13 @@ private fun BarChart(
                 val rightPad = with(density) { 4.dp.toPx() }
                 val gap = with(density) { 8.dp.toPx() }
                 val plotWidth = chartSize.width - leftPad - rightPad
-                val barWidth = (plotWidth - gap * (points.size - 1)) / points.size
-                val max = (points.maxOfOrNull { it.value } ?: 1.0).coerceAtLeast(1.0)
+                val slotWidth = (plotWidth - gap * (points.size - 1)) / points.size
+                val barWidth = (slotWidth * 0.81f).coerceAtMost(with(density) { 64.dp.toPx() })
+                val max = axisScale.maximum
                 val bottom = chartSize.height - with(density) { 6.dp.toPx() }
-                val top = with(density) { 6.dp.toPx() }
-                val barHeight = (points[index].value / max * (bottom - top)).toFloat()
-                val centerX = leftPad + index * (barWidth + gap) + barWidth / 2f
+                val top = with(density) { 24.dp.toPx() }
+                val barHeight = (points[index].value / max * (bottom - top)).toFloat() * growth.value
+                val centerX = leftPad + index * (slotWidth + gap) + slotWidth / 2f
                 val left = (centerX - bubbleWidth / 2f)
                     .coerceIn(0f, (chartSize.width - bubbleWidth).coerceAtLeast(0f))
                 val topY = (bottom - barHeight - bubbleHeight - with(density) { 4.dp.toPx() })

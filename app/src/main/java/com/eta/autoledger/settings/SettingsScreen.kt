@@ -559,22 +559,39 @@ private fun AboutPage() {
                         )
                     }
                 } else {
-                    null
+                    {
+                        OilIcon(
+                            imageVector = OilIcons.ChevronForward,
+                            contentDescription = null,
+                            tint = OilTheme.colors.inkFaint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 },
                 onClick = { startCheck() },
             )
         }
         OilSettingsGroup {
-            OilInfoRow(title = "开源许可", value = "Oil UI · Compose · Room · Vico")
+            OilInfoRow(title = "开源许可", value = "Oil UI · Compose · Room · Vico · MiSans")
         }
-        OilHintText(
-            "隐私说明：账目、分类、预算、周期账单全部存放在本机数据库，本 App 不设服务器、不做账号体系、不上传统计数据。\n" +
-                "以下操作会产生网络请求：\n" +
-                "1）配置 AI 模型后使用识图记账，截图会发给你选的模型服务商；\n" +
-                "2）配置 WebDAV 后手动备份或恢复，账目 JSON 会发给你填的网盘。\n" +
-                "3）在关于页手动检查更新，只访问 GitHub Releases，并缓存检查结果 6 小时。\n" +
-                "卸载 App 或清除应用数据会一并删除本机账目，建议先导出或备份。",
-        )
+        OilSettingsGroup {
+            OilInfoRow("账目与预算", "仅保存在本机数据库")
+            OilSettingsDivider()
+            OilInfoRow("账号与统计", "无账号，不上传统计数据")
+            OilSettingsDivider()
+            OilInfoRow("AI 识图", "仅发送到你配置的模型服务商")
+            OilSettingsDivider()
+            OilInfoRow("WebDAV 备份", "仅发送到你填写的网盘")
+            OilSettingsDivider()
+            OilInfoRow("检查更新", "仅访问 GitHub Releases")
+        }
+        OilSettingsGroup {
+            OilSettingsRow(
+                title = "删除应用前先备份",
+                summary = "卸载或清除应用数据会删除本机账目，建议先导出或完成云备份。",
+                danger = true,
+            )
+        }
     }
 
     val info = updateInfo
@@ -1127,6 +1144,10 @@ private fun ImportPage() {
             text = "本地文件导入",
             onClick = { launcher.launch(arrayOf("*/*")) },
             modifier = Modifier.fillMaxWidth(),
+        )
+        OilExpandableHint(
+            title = "导入前准备",
+            text = "先从微信、支付宝或银行 App 导出 CSV 或 Excel 账单，再回到这里选择本地文件。导入会先展示预览，确认后再写入账目。",
         )
     }
 
@@ -1725,10 +1746,11 @@ private fun BackupPage(prefs: AppPrefs) {
             OilInfoRow(title = "上次结果", value = lastResult.ifBlank { "尚未备份" })
         }
 
-        OilHintText(
-            "坚果云：网页版「账户信息 → 安全选项 → 添加应用密码」，用那串密码填上面的「应用密码」。\n" +
-                "群晖：控制面板启用 WebDAV Server 后，地址填 https://你的域名:5006/备份目录。\n" +
-                "备份文件为 JSON（不是数据库文件），换机后先装 App，再点「从云端恢复」即可。",
+        OilExpandableHint(
+            title = "WebDAV 配置帮助",
+            text = "坚果云：网页版「账户信息 → 安全选项 → 添加应用密码」，用应用密码填写上方密码。\n\n" +
+                "群晖：控制面板启用 WebDAV Server 后，地址填写 https://你的域名:5006/备份目录。\n\n" +
+                "备份文件为 JSON。换机后先安装 App，再点「从云端恢复」。",
         )
     }
 
@@ -1817,7 +1839,7 @@ private fun DavField(
                 value = value,
                 onValueChange = onChange,
                 singleLine = true,
-                textStyle = OilTheme.typography.caption.copy(color = TextPrimary),
+                textStyle = OilTheme.typography.body.copy(color = TextPrimary),
                 cursorBrush = SolidColor(AccentBlue),
                 visualTransformation = if (secret) {
                     androidx.compose.ui.text.input.PasswordVisualTransformation()

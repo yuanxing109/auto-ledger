@@ -1,5 +1,6 @@
 package com.eta.autoledger.ui.theme
 
+import androidx.compose.ui.text.font.Font
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
@@ -10,6 +11,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.eta.autoledger.R
+
+private val OilSans = FontFamily(
+    Font(R.font.misans_regular, weight = FontWeight.Normal),
+    Font(R.font.misans_semibold, weight = FontWeight.SemiBold),
+)
 
 /** Oil UI 的完整语义色板。色值只允许在本文件中定义。 */
 @Immutable
@@ -39,6 +46,8 @@ data class OilColors(
     val shadow: Color,
     val chartGrid: Color,
     val chartMuted: Color,
+    val incomeMuted: Color,
+    val expenseMuted: Color,
     val chart1: Color,
     val chart2: Color,
     val chart3: Color,
@@ -90,6 +99,8 @@ object OilPalette {
         shadow = Color(0x2417201D),
         chartGrid = Color(0xFFE3DDD1),
         chartMuted = Color(0xFF9BA29C),
+        incomeMuted = Color(0xFF8AB8A5),
+        expenseMuted = Color(0xFFD6A196),
         chart1 = Color(0xFF0E5C63),
         chart2 = Color(0xFF237A57),
         chart3 = Color(0xFFC47D3E),
@@ -124,6 +135,8 @@ object OilPalette {
         shadow = Color(0x52000000),
         chartGrid = Color(0xFF2B3530),
         chartMuted = Color(0xFF59645D),
+        incomeMuted = Color(0xFF456F5D),
+        expenseMuted = Color(0xFF7C5148),
         chart1 = Color(0xFF70C8CD),
         chart2 = Color(0xFF7BC7A4),
         chart3 = Color(0xFFE6A15F),
@@ -137,8 +150,8 @@ object OilPalette {
 
 @Immutable
 data class OilDimens(
-    val cardPadding: Dp = md,
-    val pagePadding: Dp = md,
+    val cardPadding: Dp = lg,
+    val pagePadding: Dp = lg,
     val gap: Dp = sm,
     val gapSmall: Dp = sm,
     val gapLarge: Dp = lg,
@@ -167,71 +180,71 @@ data class OilDimens(
 @Immutable
 data class OilTypography(
     val heroAmount: TextStyle = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = OilSans,
         fontWeight = FontWeight.Bold,
         fontSize = 28.sp,
         lineHeight = 33.sp,
         fontFeatureSettings = "tnum",
     ),
     val amount: TextStyle = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = OilSans,
         fontWeight = FontWeight.Bold,
         fontSize = 21.sp,
         lineHeight = 26.sp,
         fontFeatureSettings = "tnum",
     ),
     val pageTitle: TextStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = OilSans,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 25.sp,
     ),
     val sectionTitle: TextStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = OilSans,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 21.sp,
     ),
     val body: TextStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = OilSans,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     val bodyStrong: TextStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = OilSans,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     val caption: TextStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = OilSans,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 17.sp,
     ),
     val label: TextStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = OilSans,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
     ),
     val metric: TextStyle = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = OilSans,
         fontWeight = FontWeight.SemiBold,
         fontSize = 13.sp,
         lineHeight = 19.sp,
         fontFeatureSettings = "tnum",
     ),
     val chartLabel: TextStyle = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = OilSans,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 15.sp,
         fontFeatureSettings = "tnum",
     ),
     val listAmount: TextStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = OilSans,
         fontWeight = FontWeight.SemiBold,
         fontSize = 17.sp,
         lineHeight = 22.sp,

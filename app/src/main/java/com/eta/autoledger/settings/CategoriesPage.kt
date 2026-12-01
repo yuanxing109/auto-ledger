@@ -54,11 +54,12 @@ import com.eta.autoledger.data.LedgerRepository
 import com.eta.autoledger.ui.LedgerTheme
 import com.eta.autoledger.ui.LocalDimens
 import com.eta.autoledger.ui.components.OilDialog
-import com.eta.autoledger.ui.components.OilIconBadge
+import com.eta.autoledger.ui.components.OilDialogTransition
 import com.eta.autoledger.ui.components.OilTextField
 import com.eta.autoledger.ui.components.OilButton
 import com.eta.autoledger.ui.components.OilButtonVariant
 import com.eta.autoledger.ui.components.OilChoiceChip
+import com.eta.autoledger.ui.components.OilCategoryIcon
 import com.eta.autoledger.ui.theme.LedgerDimens
 import com.eta.autoledger.ui.window.LocalSnackbar
 import kotlinx.coroutines.Dispatchers
@@ -673,13 +674,14 @@ private fun PrimaryCategoryCell(
             .padding(vertical = dimens.gapSmall),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        OilIconBadge(size = LedgerDimens.minTouch, borderColor = item.color) {
-            OilText(
-                text = item.emoji,
-                style = OilTheme.typography.bodyStrong,
-                color = if (item.name == "添加") OilTheme.colors.accent else OilTheme.colors.ink,
-            )
-        }
+        OilCategoryIcon(
+            emoji = item.emoji,
+            categoryColor = item.color,
+            selected = false,
+            contentDescription = if (item.name == "添加") "添加分类" else item.name,
+            size = LedgerDimens.minTouch,
+            isAdd = item.name == "添加",
+        )
         Spacer(Modifier.height(LedgerDimens.xs))
         OilText(
             text = item.name,
@@ -721,6 +723,7 @@ private fun CategoryDetailSheet(
     OilDialog(
         show = show,
         align = Alignment.BottomCenter,
+        transition = OilDialogTransition.SlideFromBottom,
         widthFraction = 1f,
         outsideMargin = DpSize(0.dp, 0.dp),
         insideMargin = DpSize(dimens.cardPadding, dimens.cardPadding),
@@ -740,9 +743,13 @@ private fun CategoryDetailSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    OilIconBadge(size = 56.dp, borderColor = color) {
-                        OilText(text = emoji, style = OilTheme.typography.sectionTitle)
-                    }
+                    OilCategoryIcon(
+                        emoji = emoji,
+                        categoryColor = color,
+                        selected = true,
+                        contentDescription = category,
+                        size = 56.dp,
+                    )
                     Spacer(Modifier.height(dimens.gapSmall))
                     OilText(text = category, style = OilTheme.typography.sectionTitle, color = OilTheme.colors.ink)
                     Spacer(Modifier.height(dimens.gapSmall))
@@ -901,21 +908,14 @@ private fun SubCategoryCell(
             .padding(vertical = dimens.gapSmall),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        OilIconBadge(
+        OilCategoryIcon(
+            emoji = emoji,
+            categoryColor = color,
+            selected = false,
+            contentDescription = if (isAdd) "添加$category 子分类" else name.orEmpty(),
             size = LedgerDimens.minTouch,
-            borderColor = if (isAdd) OilTheme.colors.accent else color,
-        ) {
-            if (isAdd) {
-                OilIcon(
-                    imageVector = OilIcons.Add,
-                    contentDescription = "添加$category 子分类",
-                    tint = OilTheme.colors.accent,
-                    modifier = Modifier.size(LedgerDimens.lg),
-                )
-            } else {
-                OilText(text = emoji, style = OilTheme.typography.bodyStrong)
-            }
-        }
+            isAdd = isAdd,
+        )
         Spacer(Modifier.height(LedgerDimens.xs))
         OilText(
             text = name ?: "添加",

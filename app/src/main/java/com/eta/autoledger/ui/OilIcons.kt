@@ -31,19 +31,22 @@ object OilIcons {
     val Months: ImageVector by lazy { lineIcon("OilMonths") { months() } }
     val Show: ImageVector by lazy { lineIcon("OilShow") { eye(hidden = false) } }
     val Hide: ImageVector by lazy { lineIcon("OilHide") { eye(hidden = true) } }
+    val Check: ImageVector by lazy { lineIcon("OilCheck") { check() } }
+    val Warning: ImageVector by lazy { lineIcon("OilWarning") { warning() } }
+    val Info: ImageVector by lazy { lineIcon("OilInfo") { info() } }
 }
 
 @Composable
 fun OilIcon(
     imageVector: ImageVector,
     contentDescription: String?,
-    modifier: Modifier = Modifier.size(22.dp),
+    modifier: Modifier = Modifier,
     tint: Color = com.eta.autoledger.ui.theme.OilTheme.colors.ink,
 ) {
     Image(
         painter = rememberVectorPainter(imageVector),
         contentDescription = contentDescription,
-        modifier = modifier,
+        modifier = modifier.size(22.dp),
         colorFilter = ColorFilter.tint(tint),
     )
 }
@@ -78,6 +81,30 @@ private fun PathBuilder.closeCross() {
     lineTo(18f, 18f)
     moveTo(18f, 6f)
     lineTo(6f, 18f)
+}
+
+private fun PathBuilder.check() {
+    moveTo(5f, 12.5f)
+    lineTo(10f, 17f)
+    lineTo(19f, 7f)
+}
+
+private fun PathBuilder.warning() {
+    moveTo(12f, 4f)
+    lineTo(21f, 20f)
+    lineTo(3f, 20f)
+    close()
+    moveTo(12f, 9f)
+    lineTo(12f, 14f)
+    moveTo(12f, 17.3f)
+    lineTo(12.1f, 17.3f)
+}
+
+private fun PathBuilder.info() {
+    moveTo(12f, 11f)
+    lineTo(12f, 17f)
+    moveTo(12f, 7f)
+    lineTo(12.1f, 7f)
 }
 
 private fun PathBuilder.chevron(left: Boolean) {

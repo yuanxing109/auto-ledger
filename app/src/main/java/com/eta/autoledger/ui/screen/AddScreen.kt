@@ -69,6 +69,7 @@ import com.eta.autoledger.ui.OilIcons
 import com.eta.autoledger.ui.components.AiQuickEntryDialog
 import com.eta.autoledger.ui.components.OilButton
 import com.eta.autoledger.ui.components.OilButtonVariant
+import com.eta.autoledger.ui.components.OilCategoryIcon
 import com.eta.autoledger.ui.components.OilCard
 import com.eta.autoledger.ui.components.OilCardTone
 import com.eta.autoledger.ui.components.OilChoiceChip
@@ -1150,11 +1151,7 @@ private fun CategoryCell(
     modifier: Modifier = Modifier,
 ) {
     val colors = OilTheme.colors
-    val circleColor = when {
-        selected -> lerp(colors.accent, colors.surfaceRaised, 0.80f)
-        category.name == "添加" -> colors.surfaceMuted
-        else -> lerp(category.color, colors.surfaceMuted, 0.84f)
-    }
+    val isAdd = category.name == "添加"
     Column(
         modifier = modifier
             .clip(OilTheme.shapes.control)
@@ -1162,35 +1159,14 @@ private fun CategoryCell(
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(circleColor)
-                .then(
-                    if (selected) {
-                        Modifier.border(1.5.dp, colors.accent, CircleShape)
-                    } else {
-                        Modifier
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (category.name == "添加") {
-                Image(
-                    painter = rememberVectorPainter(OilIcons.Add),
-                    contentDescription = "添加分类",
-                    modifier = Modifier.size(20.dp),
-                    colorFilter = ColorFilter.tint(colors.ink),
-                )
-            } else {
-                OilText(
-                    text = category.emoji,
-                    style = OilTheme.typography.sectionTitle,
-                    color = colors.ink,
-                )
-            }
-        }
+        OilCategoryIcon(
+            emoji = category.emoji,
+            categoryColor = category.color,
+            selected = selected,
+            contentDescription = if (isAdd) "添加分类" else category.name,
+            size = 44.dp,
+            isAdd = isAdd,
+        )
         Spacer(Modifier.height(6.dp))
         OilText(
             text = category.name,

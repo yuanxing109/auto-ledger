@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.eta.autoledger.ui.theme.OilTheme
 
@@ -69,7 +70,7 @@ fun OilSwitch(
         ) {
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffset - 3.dp)
+                    .offset { IntOffset((thumbOffset - 3.dp).roundToPx(), 0) }
                     .size(24.dp)
                     .clip(CircleShape)
                     .background(thumbColor),

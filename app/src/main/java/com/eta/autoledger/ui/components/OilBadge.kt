@@ -3,6 +3,7 @@ package com.eta.autoledger.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import com.eta.autoledger.ui.theme.OilTheme
 
 @Composable
@@ -44,6 +46,8 @@ fun OilChoiceChip(
     selected: Boolean,
     onClick: () -> Unit,
     icon: String? = null,
+    modifier: Modifier = Modifier,
+    role: Role? = null,
 ) {
     val colors = OilTheme.colors
     val shape = RoundedCornerShape(50)
@@ -52,10 +56,17 @@ fun OilChoiceChip(
     val foreground = if (selected) colors.onAccent else colors.inkMuted
     Row(
         modifier = Modifier
+            .then(modifier)
             .clip(shape)
             .background(background)
             .border(1.dp, border, shape)
-            .clickable(onClick = onClick)
+            .then(
+                if (role == null) {
+                    Modifier.clickable(onClick = onClick)
+                } else {
+                    Modifier.selectable(selected = selected, role = role, onClick = onClick)
+                },
+            )
             .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.eta.autoledger.ui.theme.LedgerDimens
 import com.eta.autoledger.ui.theme.OilTheme
 
 enum class OilButtonVariant {
@@ -75,7 +76,7 @@ fun OilButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .heightIn(min = 42.dp)
+            .heightIn(min = LedgerDimens.minTouch)
             .clip(shape)
             .background(background)
             .then(

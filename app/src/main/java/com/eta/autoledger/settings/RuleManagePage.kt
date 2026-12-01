@@ -1,5 +1,12 @@
 package com.eta.autoledger.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import com.eta.autoledger.ui.theme.OilTheme
 import com.eta.autoledger.ui.components.OilText
 import com.eta.autoledger.ui.OilIcons
@@ -14,6 +21,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -22,12 +30,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -42,10 +50,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.eta.autoledger.AppPrefs
@@ -63,16 +77,18 @@ import com.eta.autoledger.ui.LocalDimens
 import com.eta.autoledger.ui.theme.LedgerDimens
 import com.eta.autoledger.ui.components.OilDialog
 import com.eta.autoledger.ui.components.OilCard
-import com.eta.autoledger.ui.components.OilIconButton
 import com.eta.autoledger.ui.components.OilButton
 import com.eta.autoledger.ui.components.OilButtonVariant
+import com.eta.autoledger.ui.components.OilChoiceChip
 import com.eta.autoledger.ui.components.OilTextField
+import com.eta.autoledger.ui.rememberMotionDuration
 import com.eta.autoledger.ui.window.LocalSnackbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * 高级解析规则管理页（设置 → 自动记账 → 高级解析规则）。
@@ -92,6 +108,27 @@ private const val NOTE_MODE_RAW = "raw"
 private const val NOTE_MODE_FIXED = "fixed"
 private const val NOTE_MODE_TEMPLATE = "template"
 
+private enum class RuleEditorPreset {
+    MERCHANT,
+    ADVANCED_REGEX,
+    BLANK,
+}
+
+private val MERCHANT_TEMPLATE_BLOCK_WORDS = listOf(
+    "验证码",
+    "广告",
+    "推广",
+    "营销",
+    "账单已出",
+    "即将到期",
+)
+
+private val MERCHANT_TEMPLATE_AMOUNT_PATTERNS = listOf(
+    MoneyPatterns.NEAR_VERB,
+    MoneyPatterns.WITH_YUAN,
+    MoneyPatterns.WITH_SYMBOL,
+)
+
 @Composable
 fun RuleManagePage() {
     val context = LocalContext.current
@@ -108,6 +145,8 @@ fun RuleManagePage() {
 
     var editorShow by remember { mutableStateOf(false) }
     var editorSeed by remember { mutableStateOf<RuleEntity?>(null) }
+    var editorPreset by remember { mutableStateOf(RuleEditorPreset.BLANK) }
+    var templatePickerShow by remember { mutableStateOf(false) }
 
     LaunchedEffect(reloadKey) {
         rules = withContext(Dispatchers.IO) { dao.getAll() }
@@ -149,15 +188,13 @@ fun RuleManagePage() {
                     color = OilTheme.colors.inkMuted,
                 )
             }
-            if (tab != 2) {
-                OilIconButton(onClick = { editorSeed = null; editorShow = true }) {
-                    OilIcon(
-                        imageVector = OilIcons.Add,
-                        contentDescription = "新建规则",
-                        tint = OilTheme.colors.accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+            if (tab == 1) {
+                OilButton(
+                    text = "新建规则",
+                    leadingIcon = OilIcons.Add,
+                    variant = OilButtonVariant.Secondary,
+                    onClick = { templatePickerShow = true },
+                )
             }
         }
 
@@ -186,7 +223,7 @@ fun RuleManagePage() {
                             if (tab == 0) {
                                 "内置规则会在应用启动时自动播种。"
                             } else {
-                                "点右上角「+」新建一条，例如把某条固定话术的短信判为收入。"
+                                "点右上角「新建规则」，可以从商户模板开始。"
                             },
                             style = OilTheme.typography.caption,
                             color = OilTheme.colors.inkMuted,
@@ -201,7 +238,11 @@ fun RuleManagePage() {
                             rule = rule,
                             onToggle = { toggle(rule, it) },
                             onEdit = if (rule.creator == RuleEntity.CREATOR_USER) {
-                                { editorSeed = rule; editorShow = true }
+                                {
+                                    editorSeed = rule
+                                    editorPreset = RuleEditorPreset.BLANK
+                                    editorShow = true
+                                }
                             } else {
                                 null
                             },
@@ -211,8 +252,8 @@ fun RuleManagePage() {
             }
 
             OilHintText(
-                "执行顺序：全局词库拥有最高一票否决权 → 我的自定义规则 → 系统默认规则。" +
-                    "同一层内优先匹配商户关键词更长的具体规则。",
+                "先由全局词库决定继续解析或直接忽略，同时命中时认账词优先。" +
+                    "之后依次匹配我的规则和系统规则，商户规则优先于宽泛规则。",
             )
         }
     }
@@ -220,6 +261,7 @@ fun RuleManagePage() {
     RuleEditorDialog(
         show = editorShow,
         seed = editorSeed,
+        preset = editorPreset,
         onDismiss = { editorShow = false },
         onSave = { rule ->
             editorShow = false
@@ -240,6 +282,17 @@ fun RuleManagePage() {
             }
         },
     )
+
+    RuleTemplatePicker(
+        show = templatePickerShow,
+        onDismiss = { templatePickerShow = false },
+        onChoose = { preset ->
+            templatePickerShow = false
+            editorSeed = null
+            editorPreset = preset
+            editorShow = true
+        },
+    )
 }
 
 /** 全局词库与具体规则解耦：所有短信和通知共用同一份拦截词/认账词。 */
@@ -250,15 +303,9 @@ private fun GlobalWordLibraryContent(prefs: AppPrefs) {
     val scope = rememberCoroutineScope()
     var ignoreInput by remember { mutableStateOf("") }
     var forceInput by remember { mutableStateOf("") }
+    var resetConfirm by remember { mutableStateOf(false) }
 
-    OilHintText(
-        "当一条短信同时包含拦截词和认账词时，以认账词为准。\n" +
-            "例：「已支付」在认账词里，所以「花呗已支付 46.94 元」仍会入账。",
-    )
-    OilHintText(
-        "执行顺序：全局词库过滤(拦截/认账) -> 我的自定义规则 -> 系统默认规则。" +
-            "全局词库拥有最高的一票否决权。",
-    )
+    OilHintText("此处的拦截词和认账词优先级最高，会直接决定 App 是否启动后续的解析。")
 
     OilSettingsGroup {
         Column(modifier = Modifier.padding(dimens.cardPadding)) {
@@ -268,7 +315,7 @@ private fun GlobalWordLibraryContent(prefs: AppPrefs) {
             )
             Spacer(Modifier.height(dimens.gapSmall / 2))
             OilText(
-                "短信里出现这些词就不记账。「下单」「先用后付」这类只是占额度、钱还没扣。",
+                "短信或通知里出现这些词就不记账。「下单」「先用后付」这类只是占额度、钱还没扣。",
                 style = OilTheme.typography.caption.copy(color = OilTheme.colors.inkMuted),
             )
             Spacer(Modifier.height(dimens.gap))
@@ -338,15 +385,39 @@ private fun GlobalWordLibraryContent(prefs: AppPrefs) {
         OilSettingsRow(
             title = "恢复默认词库",
             summary = "把两组词都还原成内置预设，你手动加的会被清掉",
-            onClick = {
-                prefs.ignoreKeywords = AppPrefs.DEFAULT_IGNORE_KEYWORDS
-                prefs.forceKeywords = AppPrefs.DEFAULT_FORCE_KEYWORDS
-                scope.launch { snackbar.show("已恢复默认词库") }
-            },
+            danger = true,
+            onClick = { resetConfirm = true },
         )
     }
 
-    OilHintText("修改即时生效，下一条短信或通知就会按新词库判断。")
+    OilDialog(
+        show = resetConfirm,
+        title = "恢复默认词库？",
+        summary = "你手动添加的拦截词和认账词都会被清空。",
+        onDismissRequest = { resetConfirm = false },
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            DialogButton(
+                text = "取消",
+                primary = false,
+                modifier = Modifier.weight(1f),
+                onClick = { resetConfirm = false },
+            )
+            DialogButton(
+                text = "恢复默认",
+                primary = false,
+                danger = true,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    resetConfirm = false
+                    prefs.ignoreKeywords = AppPrefs.DEFAULT_IGNORE_KEYWORDS
+                    prefs.forceKeywords = AppPrefs.DEFAULT_FORCE_KEYWORDS
+                    scope.launch { snackbar.show("已恢复默认词库") }
+                },
+            )
+        }
+    }
+
 }
 
 private fun addKeyword(
@@ -390,23 +461,28 @@ private fun KeywordChips(words: Set<String>, onRemove: (String) -> Unit) {
                     .clip(shape)
                     .background(OilTheme.colors.surfaceMuted)
                     .border(1.dp, OilTheme.colors.line, shape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = LocalIndication.current,
-                        onClickLabel = "删除「$word」",
-                    ) { onRemove(word) }
-                    .padding(horizontal = dimens.gap),
+                    .padding(start = dimens.gap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 OilText(
                     word,
                     style = OilTheme.typography.caption.copy(color = OilTheme.colors.ink),
                 )
-                Spacer(Modifier.width(dimens.gapSmall / 2))
-                OilText(
-                    "×",
-                    style = OilTheme.typography.caption.copy(color = OilTheme.colors.inkFaint),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(LedgerDimens.minTouch)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = LocalIndication.current,
+                            onClickLabel = "删除「$word」",
+                        ) { onRemove(word) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OilText(
+                        "×",
+                        style = OilTheme.typography.caption.copy(color = OilTheme.colors.inkFaint),
+                    )
+                }
             }
         }
     }
@@ -468,6 +544,7 @@ private fun RuleTabStrip(tab: Int, systemCount: Int, userCount: Int, onTab: (Int
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = LedgerDimens.minTouch)
                     .clip(RoundedCornerShape(dimens.radiusSmall))
                     .background(if (selected) OilTheme.colors.surfacePressed else OilTheme.colors.surface)
                     .clickable(
@@ -528,8 +605,13 @@ private fun ruleSubtitle(rule: RuleEntity): String {
         RuleType.OCR -> "识图"
         else -> rule.type
     }
-    val target = rule.app ?: "全部应用"
-    val mode = if (rule.autoRecord) "自动入账" else "仅提示"
+    val target = when (rule.app) {
+        null -> "全部来源"
+        "com.tencent.mm" -> "微信"
+        "com.eg.android.AlipayGphone" -> "支付宝"
+        else -> rule.app
+    }
+    val mode = if (rule.autoRecord) "自动入账" else "静默忽略"
     val pattern = runCatching { JSONObject(rule.patternJson) }.getOrNull()
     val merchantCount = pattern?.optJSONArray("merchant")?.length() ?: 0
     val noteMode = pattern?.optString("note")
@@ -545,19 +627,309 @@ private fun ruleSubtitle(rule: RuleEntity): String {
 }
 
 @Composable
+private fun RuleTemplatePicker(
+    show: Boolean,
+    onDismiss: () -> Unit,
+    onChoose: (RuleEditorPreset) -> Unit,
+) {
+    OilDialog(
+        show = show,
+        title = "新建解析规则",
+        summary = "先选择最接近你需求的创建方式，后续仍可修改。",
+        onDismissRequest = onDismiss,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(OilTheme.dimens.gap),
+            ) {
+                RuleTemplateChoice(
+                    title = "按商户名匹配",
+                    summary = "适合瑞幸、星巴克这类固定商户，只需填写商户名并选择分类。",
+                    onClick = { onChoose(RuleEditorPreset.MERCHANT) },
+                )
+                RuleTemplateChoice(
+                    title = "按固定金额或短信模板",
+                    summary = "适合固定话术、银行模板或需要自行提取金额的高级规则。",
+                    onClick = { onChoose(RuleEditorPreset.ADVANCED_REGEX) },
+                )
+                RuleTemplateChoice(
+                    title = "从空白开始",
+                    summary = "完整配置短信或通知规则，高级正则默认折叠。",
+                    onClick = { onChoose(RuleEditorPreset.BLANK) },
+                )
+            }
+            Spacer(Modifier.height(OilTheme.dimens.gap))
+            DialogButton(
+                text = "取消",
+                primary = false,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RuleTemplateChoice(title: String, summary: String, onClick: () -> Unit) {
+    OilCard(
+        modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
+        onClick = onClick,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                OilText(title, style = OilTheme.typography.bodyStrong, color = OilTheme.colors.ink)
+                Spacer(Modifier.height(4.dp))
+                OilText(summary, style = OilTheme.typography.caption, color = OilTheme.colors.inkMuted)
+            }
+            Spacer(Modifier.width(OilTheme.dimens.gapSmall))
+            OilIcon(
+                imageVector = OilIcons.ChevronForward,
+                contentDescription = null,
+                tint = OilTheme.colors.inkMuted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RuleEditorSection(
+    title: String,
+    summary: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    OilCard(modifier = Modifier.fillMaxWidth()) {
+        OilText(title, style = OilTheme.typography.bodyStrong, color = OilTheme.colors.ink)
+        if (summary != null) {
+            Spacer(Modifier.height(3.dp))
+            OilText(summary, style = OilTheme.typography.caption, color = OilTheme.colors.inkMuted)
+        }
+        Spacer(Modifier.height(OilTheme.dimens.gap))
+        Column(verticalArrangement = Arrangement.spacedBy(OilTheme.dimens.gap), content = content)
+    }
+}
+
+@Composable
+private fun AdvancedAmountSection(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    amountText: String,
+    onAmountTextChange: (String) -> Unit,
+) {
+    val duration = rememberMotionDuration(180)
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) -90f else 90f,
+        animationSpec = tween(duration),
+        label = "advanced-rule-chevron",
+    )
+    val customized = amountText.trim() != DEFAULT_AMOUNT_REGEX.trim()
+    Column(Modifier.fillMaxWidth()) {
+        OilSettingsDivider(startPadding = 0)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = LedgerDimens.minTouch)
+                .semantics {
+                    role = Role.Button
+                    stateDescription = if (expanded) "已展开" else "已收起"
+                }
+                .clickable(
+                    onClickLabel = if (expanded) "收起高级配置" else "展开高级配置",
+                    onClick = { onExpandedChange(!expanded) },
+                )
+                .padding(vertical = OilTheme.dimens.gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OilText("高级配置", style = OilTheme.typography.bodyStrong, color = OilTheme.colors.ink)
+                    Spacer(Modifier.width(OilTheme.dimens.gapSmall))
+                    OilText(
+                        if (customized) "已自定义" else "默认",
+                        style = OilTheme.typography.label,
+                        color = if (customized) OilTheme.colors.accent else OilTheme.colors.inkFaint,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                OilText(
+                    "除非系统无法自动提取金额，\n否则请保持默认",
+                    style = OilTheme.typography.caption,
+                    color = OilTheme.colors.inkMuted,
+                )
+            }
+            OilIcon(
+                imageVector = OilIcons.ChevronForward,
+                contentDescription = if (expanded) "收起高级配置" else "展开高级配置",
+                tint = OilTheme.colors.inkMuted,
+                modifier = Modifier.size(20.dp).rotate(rotation),
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(duration)) + expandVertically(tween(duration)),
+            exit = fadeOut(tween(duration)) + shrinkVertically(tween(duration)),
+        ) {
+            Column(
+                modifier = Modifier.padding(bottom = OilTheme.dimens.gap),
+            ) {
+                EditorField(
+                    label = "金额正则（每行一条，第 1 个分组即金额）",
+                    value = amountText,
+                    onValueChange = onAmountTextChange,
+                    placeholder = DEFAULT_AMOUNT_REGEX,
+                    minLines = 3,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MerchantRuleDialog(
+    show: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (RuleEntity) -> Unit,
+) {
+    val context = LocalContext.current
+    val categories = remember(show, context) {
+        CategoryStore.names(context, 0).ifEmpty { listOf("其他") }
+    }
+    var merchantText by remember(show) { mutableStateOf("") }
+    var selectedCategory by remember(show) { mutableStateOf("") }
+    var error by remember(show) { mutableStateOf<String?>(null) }
+    val merchantTokens = tokens(merchantText)
+
+    OilDialog(
+        show = show,
+        maxWidth = 520.dp,
+        outsideMargin = DpSize(20.dp, 24.dp),
+        panelColor = OilTheme.colors.surface,
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 540.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(OilTheme.dimens.gap),
+            ) {
+                OilText("新建商户规则", style = OilTheme.typography.bodyStrong, color = OilTheme.colors.ink)
+                OilHintText("系统会自动准备金额提取、支出方向和常见拦截词。你只需要填写商户并选择分类。")
+
+                RuleEditorSection(
+                    title = "识别条件",
+                    summary = "正文出现任一商户名时命中，支持微信、支付宝和银行的支付通知。",
+                ) {
+                    EditorField(
+                        label = "商户名",
+                        value = merchantText,
+                        onValueChange = {
+                            merchantText = it
+                            error = null
+                        },
+                        placeholder = "瑞幸，星巴克",
+                        minLines = 2,
+                        supportingText = "多个商户用逗号或换行分隔。",
+                    )
+                }
+
+                RuleEditorSection(
+                    title = "输出结果",
+                    summary = "命中后自动记为支出，并套用所选主分类。",
+                ) {
+                    OilText("选择分类", style = OilTheme.typography.label, color = OilTheme.colors.inkMuted)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(OilTheme.dimens.gapSmall),
+                    ) {
+                        categories.forEach { category ->
+                            OilChoiceChip(
+                                text = category,
+                                selected = selectedCategory == category,
+                                onClick = {
+                                    selectedCategory = category
+                                    error = null
+                                },
+                                modifier = Modifier.heightIn(min = LedgerDimens.minTouch),
+                                role = Role.RadioButton,
+                            )
+                        }
+                    }
+                    OilText(
+                        "分类较多时可左右滑动选择。",
+                        style = OilTheme.typography.caption,
+                        color = OilTheme.colors.inkFaint,
+                    )
+                }
+            }
+
+            error?.let {
+                Spacer(Modifier.height(OilTheme.dimens.gapSmall))
+                OilText(
+                    it,
+                    style = OilTheme.typography.caption,
+                    color = OilTheme.colors.danger,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+
+            Spacer(Modifier.height(OilTheme.dimens.gap))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                DialogButton(text = "取消", primary = false, modifier = Modifier.weight(1f), onClick = onDismiss)
+                DialogButton(
+                    text = "保存",
+                    primary = true,
+                    modifier = Modifier.weight(1f),
+                    enabled = merchantTokens.isNotEmpty() && selectedCategory.isNotBlank(),
+                    onClick = {
+                        val built = buildMerchantTemplateRule(merchantTokens, selectedCategory)
+                        val rule = built.first
+                        if (rule == null) {
+                            error = built.second
+                        } else {
+                            error = null
+                            onSave(rule)
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun RuleEditorDialog(
     show: Boolean,
     seed: RuleEntity?,
+    preset: RuleEditorPreset,
     onDismiss: () -> Unit,
     onSave: (RuleEntity) -> Unit,
     onDelete: (RuleEntity) -> Unit,
 ) {
     val context = LocalContext.current
+    if (preset == RuleEditorPreset.MERCHANT) {
+        MerchantRuleDialog(
+            show = show,
+            onDismiss = onDismiss,
+            onSave = onSave,
+        )
+        return
+    }
     val scope = rememberCoroutineScope()
     val initial = remember(show, seed) { readRuleFields(seed) }
 
     var name by remember(show, seed) { mutableStateOf(seed?.name ?: "") }
-    var type by remember(show, seed) { mutableStateOf(seed?.type ?: RuleType.SMS) }
+    var type by remember(show, seed) {
+        mutableStateOf(seed?.type ?: RuleType.SMS)
+    }
     var app by remember(show, seed) { mutableStateOf(seed?.app ?: "") }
     var autoRecord by remember(show, seed) { mutableStateOf(seed?.autoRecord ?: true) }
     var amountText by remember(show, seed) {
@@ -581,6 +953,9 @@ private fun RuleEditorDialog(
     var testPassed by remember(show) { mutableStateOf<Boolean?>(null) }
     var previewRequest by remember(show) { mutableIntStateOf(0) }
     var error by remember(show) { mutableStateOf<String?>(null) }
+    var advancedExpanded by remember(show, seed, preset) {
+        mutableStateOf(preset == RuleEditorPreset.ADVANCED_REGEX)
+    }
 
     fun invalidatePreview() {
         previewRequest++
@@ -614,261 +989,292 @@ private fun RuleEditorDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 540.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .heightIn(max = 540.dp),
         ) {
-            OilText(
-                if (seed == null) "新建规则" else "编辑规则",
-                style = OilTheme.typography.body,
-                color = OilTheme.colors.ink,
-            )
-
-            EditorField(
-                label = "规则名称",
-                value = name,
-                onValueChange = { name = it; invalidatePreview() },
-                placeholder = "例如：招商银行入账",
-            )
-
-            EditorField(
-                label = "目标应用包名",
-                value = app,
-                onValueChange = { app = it; invalidatePreview() },
-                placeholder = "留空表示全部应用，如 com.tencent.mm",
-            )
-
-            OilText("规则类型", style = OilTheme.typography.caption, color = OilTheme.colors.inkMuted)
-            ChoiceRow(
-                options = listOf(
-                    "短信" to RuleType.SMS,
-                    "通知" to RuleType.NOTICE,
-                    "识图" to RuleType.OCR,
-                ),
-                selected = type,
-                onSelect = { type = it; invalidatePreview() },
-            )
-
-            OilText("收支方向", style = OilTheme.typography.caption, color = OilTheme.colors.inkMuted)
-            ChoiceRow(
-                options = listOf(
-                    "不指定" to "",
-                    "收入" to "income",
-                    "支出" to "expense",
-                    "其他" to "other",
-                ),
-                selected = direction,
-                onSelect = { direction = it; invalidatePreview() },
-            )
-
-            EditorField(
-                label = "金额正则（每行一条，第 1 个分组即金额）",
-                value = amountText,
-                onValueChange = { amountText = it; invalidatePreview() },
-                placeholder = DEFAULT_AMOUNT_REGEX,
-                minLines = 3,
-            )
-
-            EditorField(
-                label = "支出词（逗号或换行分隔）",
-                value = expenseText,
-                onValueChange = { expenseText = it; invalidatePreview() },
-                placeholder = "支付，消费，扣款",
-                minLines = 2,
-            )
-
-            EditorField(
-                label = "收入词",
-                value = incomeText,
-                onValueChange = { incomeText = it; invalidatePreview() },
-                placeholder = "向您支付，您收到，入账",
-                minLines = 2,
-            )
-
-            EditorField(
-                label = "拦截词（命中即整条不匹配）",
-                value = blockText,
-                onValueChange = { blockText = it; invalidatePreview() },
-                placeholder = "验证码，广告，账单已出",
-                minLines = 2,
-            )
-
-            EditorField(
-                label = "商户/交易对方关键词（可选）",
-                value = merchantText,
-                onValueChange = { merchantText = it; invalidatePreview() },
-                placeholder = "老王面馆，瑞幸，Luckin",
-                minLines = 2,
-                supportingText = "填写后至少命中一个关键词，多个词用逗号或换行分隔。",
-            )
-
-            OilText("自动备注", style = OilTheme.typography.caption, color = OilTheme.colors.inkMuted)
-            ChoiceRow(
-                options = listOf(
-                    "沿用原文" to NOTE_MODE_RAW,
-                    "固定文本" to NOTE_MODE_FIXED,
-                    "模板" to NOTE_MODE_TEMPLATE,
-                ),
-                selected = noteMode,
-                onSelect = { noteMode = it; invalidatePreview() },
-            )
-            if (noteMode != NOTE_MODE_RAW) {
-                EditorField(
-                    label = if (noteMode == NOTE_MODE_FIXED) "备注文本" else "备注模板",
-                    value = noteText,
-                    onValueChange = { noteText = it; invalidatePreview() },
-                    placeholder = if (noteMode == NOTE_MODE_FIXED) {
-                        "午餐"
-                    } else {
-                        "{merchant} · 午餐"
-                    },
-                    minLines = 2,
-                    isError = noteValidationError != null,
-                    supportingText = noteValidationError ?: if (noteMode == NOTE_MODE_FIXED) {
-                        "按固定文本写入备注，最多 ${RuleNoteTemplate.MAX_LENGTH} 字。"
-                    } else {
-                        "支持 {merchant}、{amount}、{direction}、{category}，最多 ${RuleNoteTemplate.MAX_LENGTH} 字。"
-                    },
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OilText(
+                    if (seed == null) "新建规则" else "编辑规则",
+                    style = OilTheme.typography.bodyStrong,
+                    color = OilTheme.colors.ink,
                 )
-            }
 
-            EditorField(
-                label = "分类（每行「分类名: 词1,词2」）",
-                value = catsText,
-                onValueChange = { catsText = it; invalidatePreview() },
-                placeholder = "其他: 服务费,项目\n退款: 退款,退回",
-                minLines = 2,
-            )
-
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    OilText("命中后自动入账", style = OilTheme.typography.body, color = OilTheme.colors.ink)
-                    Spacer(Modifier.height(2.dp))
+            RuleEditorSection(
+                title = "识别条件",
+                summary = "先确定规则从哪里来，以及账单的收支方向。",
+            ) {
+                EditorField(
+                    label = "规则名称",
+                    value = name,
+                    onValueChange = { name = it; invalidatePreview() },
+                    placeholder = "例如：招商银行入账",
+                )
+                EditorField(
+                    label = "目标应用或发送方",
+                    value = app,
+                    onValueChange = { app = it; invalidatePreview() },
+                    placeholder = "留空表示全部来源",
+                    supportingText = "通知填写包名，例如 com.tencent.mm。短信填写发送方号码。",
+                )
+                OilText("规则类型", style = OilTheme.typography.label, color = OilTheme.colors.inkMuted)
+                if (type == RuleType.OCR) {
                     OilText(
-                        "关闭则只提示，不写入账单",
-                        style = OilTheme.typography.caption,
+                        "识图（旧版规则，保留原类型）",
+                        style = OilTheme.typography.body,
                         color = OilTheme.colors.inkMuted,
                     )
+                } else {
+                    ChoiceRow(
+                        options = listOf(
+                            "短信" to RuleType.SMS,
+                            "通知" to RuleType.NOTICE,
+                        ),
+                        selected = type,
+                        onSelect = { type = it; invalidatePreview() },
+                    )
                 }
-                com.eta.autoledger.ui.components.OilSwitch(
-                    checked = autoRecord,
-                    onCheckedChange = { autoRecord = it; invalidatePreview() },
+                OilText("收支方向", style = OilTheme.typography.label, color = OilTheme.colors.inkMuted)
+                ChoiceRow(
+                    options = listOf(
+                        "不指定" to "",
+                        "收入" to "income",
+                        "支出" to "expense",
+                        "其他" to "other",
+                    ),
+                    selected = direction,
+                    onSelect = { direction = it; invalidatePreview() },
                 )
             }
 
-            OilSettingsDivider()
-
-            OilText("测试此规则", style = OilTheme.typography.body, color = OilTheme.colors.ink)
-            EditorField(
-                label = "粘贴一条短信或通知原文",
-                value = testBody,
-                onValueChange = {
-                    testBody = it
-                    invalidatePreview()
-                },
-                placeholder = "【招商银行】您账户…向您支付项目服务费19.40元",
-                minLines = 3,
-            )
-            DialogButton(
-                text = "测试匹配",
-                primary = false,
-                onClick = {
-                    if (noteValidationError != null) {
-                        testPassed = false
-                        testResult = noteValidationError
-                        return@DialogButton
-                    }
-                    if (testBody.isBlank()) {
-                        testPassed = false
-                        testResult = "未测试：请先粘贴一条短信或通知原文"
-                        return@DialogButton
-                    }
-                    val patternJson = buildRulePatternJson(
-                        type = type,
-                        app = app.trim().ifBlank { null },
-                        amount = lines(amountText),
-                        expense = tokens(expenseText),
-                        income = tokens(incomeText),
-                        block = tokens(blockText),
-                        merchant = merchantTokens,
-                        note = noteText.takeIf { noteMode != NOTE_MODE_RAW },
-                        noteMode = noteMode.takeIf { noteMode != NOTE_MODE_RAW },
-                        categories = parseCategories(catsText),
-                        direction = direction.ifBlank { null },
-                    )
-                    val requestId = ++previewRequest
-                    scope.launch {
-                        val hit = withContext(Dispatchers.IO) {
-                            RuleEngine.previewRule(
-                                patternJson = patternJson,
-                                text = testBody,
-                                type = type,
-                                app = app.trim().ifBlank { null },
-                            )
-                        }
-                        if (requestId != previewRequest) return@launch
-                        testResult = if (hit == null) {
-                            testPassed = false
-                            "未命中：请检查商户关键词、拦截词、方向证据、金额正则和来源类型"
-                        } else {
-                            testPassed = true
-                            val directionText = when (hit.type) {
-                                "income" -> "收入"
-                                "expense" -> "支出"
-                                else -> "其他"
-                            }
-                            val allowedCategories = CategoryStore.names(
-                                context,
-                                when (hit.type) {
-                                    "income" -> 1
-                                    "other" -> 2
-                                    else -> 0
-                                },
-                            )
-                            val category = hit.category?.takeIf(allowedCategories::contains)
-                                ?: allowedCategories.firstOrNull { it == "其他" }
-                                ?: allowedCategories.firstOrNull()
-                                ?: "其他"
-                            val note = hit.noteTemplate?.let { template ->
-                                RuleNoteTemplate.render(
-                                    template = template,
-                                    merchant = hit.matchedMerchant,
-                                    amount = hit.amount,
-                                    direction = hit.type,
-                                    category = category,
-                                    mode = hit.noteMode ?: RuleNoteTemplate.MODE_TEMPLATE,
-                                )
-                            } ?: "沿用原文"
-                            "命中：金额 ${String.format(java.util.Locale.ROOT, "%.2f", hit.amount)} 元 · " +
-                                "方向 $directionText · 分类 $category\n" +
-                                "商户 ${hit.matchedMerchant ?: "未限制"} · 备注 $note"
-                        }
-                    }
-                },
-            )
-            testResult?.let {
-                OilText(
-                    it,
-                    style = OilTheme.typography.caption,
-                    color = if (testPassed == true) OilTheme.colors.accent else OilTheme.colors.danger,
+            RuleEditorSection(
+                title = "提取规则",
+                summary = "决定正文出现哪些内容时，才算真正命中这条规则。",
+            ) {
+                EditorField(
+                    label = "商户/交易对方关键词（可选）",
+                    value = merchantText,
+                    onValueChange = { merchantText = it; invalidatePreview() },
+                    placeholder = "老王面馆，瑞幸，Luckin",
+                    minLines = 2,
+                    supportingText = "填写后至少命中一个关键词，多个词用逗号或换行分隔。",
                 )
+                EditorField(
+                    label = "支出词（逗号或换行分隔）",
+                    value = expenseText,
+                    onValueChange = { expenseText = it; invalidatePreview() },
+                    placeholder = "支付，消费，扣款",
+                    minLines = 2,
+                )
+                EditorField(
+                    label = "收入词",
+                    value = incomeText,
+                    onValueChange = { incomeText = it; invalidatePreview() },
+                    placeholder = "向您支付，您收到，入账",
+                    minLines = 2,
+                )
+                EditorField(
+                    label = "拦截词（命中即整条不匹配）",
+                    value = blockText,
+                    onValueChange = { blockText = it; invalidatePreview() },
+                    placeholder = "验证码，广告，账单已出",
+                    minLines = 2,
+                )
+                AdvancedAmountSection(
+                    expanded = advancedExpanded,
+                    onExpandedChange = { advancedExpanded = it },
+                    amountText = amountText,
+                    onAmountTextChange = {
+                        amountText = it
+                        invalidatePreview()
+                    },
+                )
+            }
+
+            RuleEditorSection(
+                title = "输出结果",
+                summary = "决定命中后如何分类、写备注以及是否自动入账。",
+            ) {
+                EditorField(
+                    label = "分类（每行「分类名: 词1,词2」）",
+                    value = catsText,
+                    onValueChange = { catsText = it; invalidatePreview() },
+                    placeholder = "其他: 服务费,项目\n退款: 退款,退回",
+                    minLines = 2,
+                )
+                OilText("自动备注", style = OilTheme.typography.label, color = OilTheme.colors.inkMuted)
+                ChoiceRow(
+                    options = listOf(
+                        "沿用原文" to NOTE_MODE_RAW,
+                        "固定文本" to NOTE_MODE_FIXED,
+                        "模板" to NOTE_MODE_TEMPLATE,
+                    ),
+                    selected = noteMode,
+                    onSelect = { noteMode = it; invalidatePreview() },
+                )
+                if (noteMode != NOTE_MODE_RAW) {
+                    EditorField(
+                        label = if (noteMode == NOTE_MODE_FIXED) "备注文本" else "备注模板",
+                        value = noteText,
+                        onValueChange = { noteText = it; invalidatePreview() },
+                        placeholder = if (noteMode == NOTE_MODE_FIXED) "午餐" else "{merchant} · 午餐",
+                        minLines = 2,
+                        isError = noteValidationError != null,
+                        supportingText = noteValidationError ?: if (noteMode == NOTE_MODE_FIXED) {
+                            "按固定文本写入备注，最多 ${RuleNoteTemplate.MAX_LENGTH} 字。"
+                        } else {
+                            "支持 {merchant}、{amount}、{direction}、{category}，最多 ${RuleNoteTemplate.MAX_LENGTH} 字。"
+                        },
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        OilText("命中后自动入账", style = OilTheme.typography.body, color = OilTheme.colors.ink)
+                        Spacer(Modifier.height(2.dp))
+                        OilText(
+                            "关闭后，命中该规则的通知\n将被静默忽略",
+                            style = OilTheme.typography.caption,
+                            color = OilTheme.colors.inkMuted,
+                        )
+                    }
+                    com.eta.autoledger.ui.components.OilSwitch(
+                        checked = autoRecord,
+                        onCheckedChange = { autoRecord = it; invalidatePreview() },
+                        modifier = Modifier.semantics {
+                            contentDescription = "命中后自动入账"
+                        },
+                    )
+                }
+            }
+
+            RuleEditorSection(
+                title = "测试此规则",
+                summary = "只验证当前规则本身，不运行全局词库和系统规则。",
+            ) {
+                EditorField(
+                    label = "粘贴一条短信或通知原文",
+                    value = testBody,
+                    onValueChange = {
+                        testBody = it
+                        invalidatePreview()
+                    },
+                    placeholder = "【招商银行】您账户…向您支付项目服务费19.40元",
+                    minLines = 3,
+                )
+                DialogButton(
+                    text = "测试匹配",
+                    primary = false,
+                    onClick = {
+                        if (noteValidationError != null) {
+                            testPassed = false
+                            testResult = noteValidationError
+                            return@DialogButton
+                        }
+                        if (testBody.isBlank()) {
+                            testPassed = false
+                            testResult = "未测试：请先粘贴一条短信或通知原文"
+                            return@DialogButton
+                        }
+                        val patternJson = buildRulePatternJson(
+                            type = type,
+                            app = app.trim().ifBlank { null },
+                            amount = lines(amountText),
+                            expense = tokens(expenseText),
+                            income = tokens(incomeText),
+                            block = tokens(blockText),
+                            merchant = merchantTokens,
+                            note = noteText.takeIf { noteMode != NOTE_MODE_RAW },
+                            noteMode = noteMode.takeIf { noteMode != NOTE_MODE_RAW },
+                            categories = parseCategories(catsText),
+                            direction = direction.ifBlank { null },
+                        )
+                        val requestId = ++previewRequest
+                        scope.launch {
+                            val hit = withContext(Dispatchers.IO) {
+                                RuleEngine.previewRule(
+                                    patternJson = patternJson,
+                                    text = testBody,
+                                    type = type,
+                                    app = app.trim().ifBlank { null },
+                                )
+                            }
+                            if (requestId != previewRequest) return@launch
+                            testResult = if (hit == null) {
+                                testPassed = false
+                                "未命中：请检查商户关键词、拦截词、方向证据、金额正则和来源类型"
+                            } else {
+                                testPassed = true
+                                val directionText = when (hit.type) {
+                                    "income" -> "收入"
+                                    "expense" -> "支出"
+                                    else -> "其他"
+                                }
+                                val allowedCategories = CategoryStore.names(
+                                    context,
+                                    when (hit.type) {
+                                        "income" -> 1
+                                        "other" -> 2
+                                        else -> 0
+                                    },
+                                )
+                                val category = hit.category?.takeIf(allowedCategories::contains)
+                                    ?: allowedCategories.firstOrNull { it == "其他" }
+                                    ?: allowedCategories.firstOrNull()
+                                    ?: "其他"
+                                val note = hit.noteTemplate?.let { template ->
+                                    RuleNoteTemplate.render(
+                                        template = template,
+                                        merchant = hit.matchedMerchant,
+                                        amount = hit.amount,
+                                        direction = hit.type,
+                                        category = category,
+                                        mode = hit.noteMode ?: RuleNoteTemplate.MODE_TEMPLATE,
+                                    )
+                                } ?: "沿用原文"
+                                "命中：金额 ${String.format(java.util.Locale.ROOT, "%.2f", hit.amount)} 元 · " +
+                                    "方向 $directionText · 分类 $category\n" +
+                                    "商户 ${hit.matchedMerchant ?: "未限制"} · 备注 $note"
+                            }
+                        }
+                    },
+                )
+                testResult?.let {
+                    OilText(
+                        it,
+                        style = OilTheme.typography.caption,
+                        color = if (testPassed == true) OilTheme.colors.accent else OilTheme.colors.danger,
+                    )
+                }
+            }
+
             }
 
             error?.let {
-                OilText(it, style = OilTheme.typography.caption, color = OilTheme.colors.danger)
+                Spacer(Modifier.height(OilTheme.dimens.gapSmall))
+                OilText(
+                    it,
+                    style = OilTheme.typography.caption,
+                    color = OilTheme.colors.danger,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
 
+            Spacer(Modifier.height(OilTheme.dimens.gap))
+            if (seed != null) {
+                DialogButton(
+                    text = "删除规则",
+                    primary = false,
+                    danger = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onDelete(seed) },
+                )
+                Spacer(Modifier.height(OilTheme.dimens.gapSmall))
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 DialogButton(text = "取消", primary = false, modifier = Modifier.weight(1f), onClick = onDismiss)
-                if (seed != null) {
-                    DialogButton(
-                        text = "删除",
-                        primary = false,
-                        danger = true,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onDelete(seed) },
-                    )
-                }
                 DialogButton(
                     text = "保存",
                     primary = true,
@@ -929,38 +1335,47 @@ private fun EditorField(
 @Composable
 private fun ChoiceRow(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     val dimens = LocalDimens.current
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        options.forEach { pair ->
-            val label = pair.first
-            val value = pair.second
-            val active = selected == value
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = LedgerDimens.minTouch)
-                    .clip(RoundedCornerShape(dimens.radiusSmall))
-                    .background(if (active) OilTheme.colors.surfacePressed else OilTheme.colors.surfaceMuted)
-                    .border(
-                        1.dp,
-                        if (active) OilTheme.colors.accent else OilTheme.colors.line,
-                        RoundedCornerShape(dimens.radiusSmall),
-                    )
-                    .selectable(
-                        selected = active,
-                        role = Role.RadioButton,
-                        onClick = { onSelect(value) },
-                    )
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center,
+        options.chunked(2).forEach { rowOptions ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OilText(
-                    label,
-                    style = OilTheme.typography.caption,
-                    color = if (active) OilTheme.colors.accent else OilTheme.colors.inkMuted,
-                )
+                rowOptions.forEach { pair ->
+                    val label = pair.first
+                    val value = pair.second
+                    val active = selected == value
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = LedgerDimens.minTouch)
+                            .clip(RoundedCornerShape(dimens.radiusSmall))
+                            .background(if (active) OilTheme.colors.surfacePressed else OilTheme.colors.surfaceMuted)
+                            .border(
+                                1.dp,
+                                if (active) OilTheme.colors.accent else OilTheme.colors.line,
+                                RoundedCornerShape(dimens.radiusSmall),
+                            )
+                            .selectable(
+                                selected = active,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(value) },
+                            )
+                            .padding(vertical = 10.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        OilText(
+                            label,
+                            style = OilTheme.typography.caption,
+                            color = if (active) OilTheme.colors.accent else OilTheme.colors.inkMuted,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+                }
+                if (rowOptions.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -972,12 +1387,14 @@ private fun DialogButton(
     primary: Boolean,
     modifier: Modifier = Modifier,
     danger: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     OilButton(
         text = text,
         onClick = onClick,
         modifier = modifier,
+        enabled = enabled,
         variant = when {
             danger -> OilButtonVariant.Danger
             primary -> OilButtonVariant.Primary
@@ -1147,6 +1564,40 @@ internal fun buildUserRule(
         autoRecord = autoRecord,
         updatedAt = System.currentTimeMillis(),
     ) to null
+}
+
+/** 商户模板只暴露商户名和分类，其他条件使用稳定默认值。 */
+internal fun buildMerchantTemplateRule(
+    merchantNames: List<String>,
+    category: String,
+): Pair<RuleEntity?, String?> {
+    val merchants = merchantNames.map(String::trim).filter(String::isNotEmpty).distinct()
+    if (merchants.isEmpty()) return null to "请至少填写一个商户名"
+    val cleanCategory = category.trim()
+    if (cleanCategory.isEmpty()) return null to "请选择一个分类"
+    val generatedName = if (merchants.size == 1) {
+        "${merchants.first()} · $cleanCategory"
+    } else {
+        "${merchants.first()}等${merchants.size}家商户 · $cleanCategory"
+    }
+    val built = buildUserRule(
+        seed = null,
+        name = generatedName,
+        type = RuleType.NOTICE,
+        app = "",
+        autoRecord = true,
+        amount = MERCHANT_TEMPLATE_AMOUNT_PATTERNS,
+        expense = emptyList(),
+        income = emptyList(),
+        block = MERCHANT_TEMPLATE_BLOCK_WORDS,
+        merchant = merchants,
+        note = null,
+        noteMode = null,
+        categories = mapOf(cleanCategory to merchants),
+        direction = "expense",
+    )
+    val rule = built.first ?: return built
+    return rule.copy(id = "${rule.id}#${UUID.randomUUID().toString().take(8)}") to null
 }
 
 /** 按行切（正则里允许出现空格，所以金额正则只能按行分）。 */

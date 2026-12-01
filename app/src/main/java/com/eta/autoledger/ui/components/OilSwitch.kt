@@ -48,9 +48,7 @@ fun OilSwitch(
     )
     Box(
         modifier = modifier
-            .size(width = 52.dp, height = 30.dp)
-            .clip(RoundedCornerShape(50))
-            .background(trackColor)
+            .size(width = 52.dp, height = 48.dp)
             .toggleable(
                 value = checked,
                 enabled = enabled,
@@ -58,16 +56,24 @@ fun OilSwitch(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = LocalIndication.current,
                 onValueChange = onCheckedChange,
-            )
-            .padding(3.dp),
-        contentAlignment = Alignment.CenterStart,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset - 3.dp)
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(thumbColor),
-        )
+                .size(width = 52.dp, height = 30.dp)
+                .clip(RoundedCornerShape(50))
+                .background(trackColor)
+                .padding(3.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset - 3.dp)
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(thumbColor),
+            )
+        }
     }
 }

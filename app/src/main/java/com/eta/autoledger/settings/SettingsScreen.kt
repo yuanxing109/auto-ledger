@@ -109,6 +109,10 @@ import com.eta.autoledger.network.AiClient
 import com.eta.autoledger.reminder.ReminderScheduler
 import com.eta.autoledger.service.LedgerNotificationListener
 import com.eta.autoledger.ui.theme.ThemeMode
+import com.eta.autoledger.util.SystemAccess
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 
 
 enum class SettingsPage(val title: String, val parent: SettingsPage?) {
@@ -706,6 +710,37 @@ private fun AutoPage(
 @Composable
 private fun NotificationsPage(prefs: AppPrefs, onDaily: () -> Unit, onSingle: () -> Unit) {
     val context = LocalContext.current
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
+    var permissionBeat by remember { mutableIntStateOf(0) }
+
+    // 从系统授权页返回时刷新状态，不在页面停留期间持续轮询。
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        permissionBeat++
+    }
+
+    val standardLiveUpdates = IslandNotifier.supportsLiveUpdates()
+    val liveAlertSupported = IslandNotifier.supportsAnyLiveAlerts(standardSupported = standardLiveUpdates)
+    val needsPromotion = IslandNotifier.requiresPromotedPermission(standardSupported = standardLiveUpdates)
+    val notificationsAllowed = remember(permissionBeat) { SystemAccess.notificationGranted(context) }
+    val promotedGranted = remember(permissionBeat) { SystemAccess.promotedNotificationsGranted(context) }
+    val promotedAllowed = !needsPromotion || promotedGranted
+    val liveAlertsEffective =
+        prefs.liveAlertsEnabled && liveAlertSupported && notificationsAllowed && promotedAllowed
+    val featureTitle = IslandNotifier.featureTitle()
+    val vendorLabel = IslandNotifier.vendorLabel()
+
+    fun openSystemPermission() {
+        val opened = if (notificationsAllowed) {
+            SystemAccess.openPromotedNotificationSettings(context)
+        } else {
+            SystemAccess.openAppNotificationSettings(context)
+        }
+        if (!opened) {
+            scope.launch { snackbar.showLong("未能打开系统实况提醒设置，请到应用通知设置中手动开启") }
+        }
+    }
+
     OilSettingsPageColumn {
         OilSettingsGroup {
             OilSettingsRow(title = "每日记账提醒", summary = prefs.reminderTime, onClick = onDaily)
@@ -741,6 +776,63 @@ private fun NotificationsPage(prefs: AppPrefs, onDaily: () -> Unit, onSingle: ()
                 },
             )
         }
+        OilHintText("以下实况提醒同时作用于日报、周报、月报和单笔自动记账。")
+        OilSettingsGroup {
+            OilSwitchSettingsRow(
+                title = featureTitle,
+                summary = when {
+                    !liveAlertSupported -> "$vendorLabel · 当前系统仅支持普通通知"
+                    !prefs.liveAlertsEnabled -> "$vendorLabel · 已关闭"
+                    !notificationsAllowed -> "⚠️ $vendorLabel · 等待通知授权"
+                    needsPromotion && !promotedAllowed -> "⚠️ $vendorLabel · 等待实况授权"
+                    else -> "$vendorLabel · 已开启"
+                },
+                checked = liveAlertsEffective,
+                enabled = liveAlertSupported,
+                onCheckedChange = { enabled ->
+                    prefs.liveAlertsEnabled = enabled
+                    if (enabled && (!notificationsAllowed || (needsPromotion && !promotedAllowed))) {
+                        openSystemPermission()
+                    }
+                },
+            )
+            if (prefs.liveAlertsEnabled && liveAlertSupported &&
+                (!notificationsAllowed || (needsPromotion && !promotedAllowed))
+            ) {
+                OilSettingsDivider()
+                OilSettingsRow(
+                    title = if (!notificationsAllowed) "允许通知" else "实况提醒权限",
+                    summary = if (!notificationsAllowed) {
+                        "先在系统允许通知，才能使用实况提醒"
+                    } else {
+                        "系统需要允许「显示实时活动」"
+                    },
+                    onClick = { openSystemPermission() },
+                )
+            }
+            if (liveAlertsEffective) {
+                OilSettingsDivider()
+                OilSettingsRow(
+                    title = "发送测试提醒",
+                    summary = "发一条$featureTitle，验证系统是否显示实况",
+                    onClick = {
+                        IslandNotifier.deliver(
+                            context,
+                            IslandNotifier.Spec(
+                                id = 2099,
+                                title = "记账实况提醒测试",
+                                text = "今天共 2 笔：支出 ¥31.50 · 收入 ¥0.00",
+                                critical = "记账 2 笔",
+                                channelId = "ledger_island_test",
+                                channelName = "实况测试",
+                                ongoing = true,
+                                enableVendorIsland = true,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
         OilSettingsGroup {
             OilSettingsRow(title = "单笔记账通知", summary = "生成自动账单时的提醒方式", onClick = onSingle)
         }
@@ -769,34 +861,15 @@ private fun DailyReminderPage(prefs: AppPrefs) {
                 },
             )
         }
-        OilHintText("选择通知方式（可多选）")
-        OilSettingsGroup {
-            OilSwitchSettingsRow(
-                title = "超级岛提醒",
-                summary = "每日提醒以实况通知呈现",
-                checked = prefs.islandDaily,
-                onCheckedChange = { prefs.islandDaily = it },
-            )
-        }
+        OilHintText("实况提醒开关已在「通知与提醒」页统一管理。")
     }
 }
 
 @Composable
 private fun SingleNotifyPage(prefs: AppPrefs) {
-    val context = LocalContext.current
-    fun islandSummary(): String {
-        val vendor = IslandNotifier.vendorLabel(IslandNotifier.vendor())
-        return if (IslandNotifier.supportsLiveUpdates()) "$vendor · 实况胶囊（免业务ID）" else "$vendor · 系统版本较低"
-    }
     OilSettingsPageColumn {
-        OilHintText("生成自动记账单时的通知方式（可多选）。")
+        OilHintText("以${IslandNotifier.featureTitle()}显示，由「通知与提醒」页统一控制。这里只设置普通通知行为。")
         OilSettingsGroup {
-            OilSwitchSettingsRow(
-                title = "超级岛提醒",
-                checked = prefs.islandSingle,
-                onCheckedChange = { prefs.islandSingle = it },
-            )
-            OilSettingsDivider()
             OilSwitchSettingsRow(
                 title = "常驻消息通知",
                 checked = prefs.persistentSingle,
@@ -808,34 +881,6 @@ private fun SingleNotifyPage(prefs: AppPrefs) {
                 summary = "生成自动记账单时不提示",
                 checked = prefs.singleMuted,
                 onCheckedChange = { prefs.singleMuted = it },
-            )
-        }
-        OilSettingsGroup {
-            OilSettingsRow(
-                title = "立即发送测试提醒",
-                summary = "在前台发一条实况通知，验证是否上岛",
-                onClick = {
-                    IslandNotifier.deliver(
-                        context,
-                        IslandNotifier.Spec(
-                            id = 2099,
-                            title = "单笔记账通知",
-                            text = "今天共 2 笔：支出 ¥31.50 · 收入 ¥0.00",
-                            critical = "记账 2 笔",
-                            channelId = "ledger_island_test",
-                            channelName = "实况测试",
-                            ongoing = true,
-                            enableVendorIsland = true,
-                        ),
-                    )
-                },
-            )
-            OilSettingsDivider()
-            OilSwitchSettingsRow(
-                title = "超级岛 / 实况提醒",
-                summary = islandSummary(),
-                checked = prefs.islandLiveUpdates,
-                onCheckedChange = { prefs.islandLiveUpdates = it },
             )
         }
     }

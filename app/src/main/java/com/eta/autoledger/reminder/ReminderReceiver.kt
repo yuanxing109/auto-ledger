@@ -42,9 +42,9 @@ class ReminderReceiver : BroadcastReceiver() {
                 critical = text.lineSequence().firstOrNull().orEmpty().take(24),
                 channelId = CHANNEL,
                 channelName = "记账提醒",
-                // 走 Android16 实况窗时需常驻才能留在超级岛；否则普通一次性通知
-                ongoing = prefs.islandDaily && IslandNotifier.supportsLiveUpdates(),
-                enableVendorIsland = prefs.islandDaily,
+                // 走 Android 16 实况窗时需常驻才能留在超级岛；否则普通一次性通知。
+                ongoing = prefs.liveAlertsEnabled && IslandNotifier.supportsLiveUpdates(),
+                enableVendorIsland = prefs.liveAlertsEnabled,
             ),
         )
     }

@@ -8,6 +8,13 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+/** 旧版三个实况开关只要有一个关闭，升级后都保持关闭。 */
+internal fun migrateLiveAlertsEnabled(
+    legacyLiveUpdates: Boolean,
+    legacyDaily: Boolean,
+    legacySingle: Boolean,
+): Boolean = legacyLiveUpdates && legacyDaily && legacySingle
+
 class AppPrefs private constructor(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("auto_ledger", Context.MODE_PRIVATE)
 
@@ -106,16 +113,6 @@ class AppPrefs private constructor(context: Context) {
         get() = reminderTimeState
         set(value) { reminderTimeState = value; prefs.edit { putString("reminder_time", value) } }
 
-    private var islandDailyState by mutableStateOf(prefs.getBoolean("island_daily", true))
-    var islandDaily: Boolean
-        get() = islandDailyState
-        set(value) { islandDailyState = value; prefs.edit { putBoolean("island_daily", value) } }
-
-    private var islandSingleState by mutableStateOf(prefs.getBoolean("island_single", true))
-    var islandSingle: Boolean
-        get() = islandSingleState
-        set(value) { islandSingleState = value; prefs.edit { putBoolean("island_single", value) } }
-
     private var persistentSingleState by mutableStateOf(prefs.getBoolean("persistent_single", false))
     var persistentSingle: Boolean
         get() = persistentSingleState
@@ -126,11 +123,34 @@ class AppPrefs private constructor(context: Context) {
         get() = singleMutedState
         set(value) { singleMutedState = value; prefs.edit { putBoolean("single_muted", value) } }
 
-    /** Android 16+ 实况通知（Live Updates）总开关。 */
-    private var islandLiveUpdatesState by mutableStateOf(prefs.getBoolean("island_live_updates", true))
-    var islandLiveUpdates: Boolean
-        get() = islandLiveUpdatesState
-        set(value) { islandLiveUpdatesState = value; prefs.edit { putBoolean("island_live_updates", value) } }
+    /**
+     * 超级岛 / 流体云 / 原子岛等系统实况提醒的唯一总开关。
+     *
+     * 旧版本把日报、单笔通知和 Android Live Updates 拆成了三个开关。首次升级时
+     * 只要其中任意一个被关闭，就视为用户曾关闭实况提醒；之后统一写回旧键，
+     * 保证降级到旧版本时也不会突然重新打开。
+     */
+    private var liveAlertsEnabledState by mutableStateOf(
+        prefs.getBoolean(
+            "live_alerts_enabled",
+            migrateLiveAlertsEnabled(
+                legacyLiveUpdates = prefs.getBoolean("island_live_updates", true),
+                legacyDaily = prefs.getBoolean("island_daily", true),
+                legacySingle = prefs.getBoolean("island_single", true),
+            ),
+        ),
+    )
+    var liveAlertsEnabled: Boolean
+        get() = liveAlertsEnabledState
+        set(value) {
+            liveAlertsEnabledState = value
+            prefs.edit {
+                putBoolean("live_alerts_enabled", value)
+                putBoolean("island_live_updates", value)
+                putBoolean("island_daily", value)
+                putBoolean("island_single", value)
+            }
+        }
 
     private var budgetAmountState by mutableStateOf(prefs.getString("budget_amount", "0.00") ?: "0.00")
     var budgetAmount: String

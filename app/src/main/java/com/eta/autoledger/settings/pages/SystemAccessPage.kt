@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import com.eta.autoledger.AppPrefs
+import com.eta.autoledger.notification.IslandNotifier
 
 @Composable
 internal fun SystemAccessPage(prefs: AppPrefs) {
@@ -39,6 +40,8 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
     val notifOk = remember(beat) { SystemAccess.notificationGranted(context) }
     val batteryOk = remember(beat) { SystemAccess.batteryUnrestricted(context) }
     val exactOk = remember(beat) { SystemAccess.exactAlarmAllowed(context) }
+    val promotedOk = remember(beat) { SystemAccess.promotedNotificationsGranted(context) }
+    val needsPromotion = remember(beat) { IslandNotifier.requiresPromotedPermission() }
     val autoChannelOk = remember(beat) { SystemAccess.channelEnabled(context, SystemAccess.CHANNEL_AUTO) }
     val shotChannelOk = remember(beat) { SystemAccess.channelEnabled(context, SystemAccess.CHANNEL_SHOT_RESULT) }
     // 渠道是否存在：不存在时点进去会崩（系统渠道页拿不到 id），必须先建再跳
@@ -159,6 +162,22 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
                 summary = if (notifOk) "✅ 已开启" else "⚠️ 已关闭（入库通知与撤销按钮都不可用）",
                 onClick = { SystemAccess.openAppNotificationSettings(context) },
             )
+            if (needsPromotion) {
+                OilSettingsDivider()
+                OilSettingsRow(
+                    title = "实况提醒权限",
+                    summary = if (promotedOk) {
+                        "✅ 已允许「显示实时活动」"
+                    } else {
+                        "⚠️ 未允许「显示实时活动」"
+                    },
+                    onClick = {
+                        if (!SystemAccess.openPromotedNotificationSettings(context)) {
+                            scope.launch { snackbar.showLong("当前系统没有可直达的实况提醒设置页") }
+                        }
+                    },
+                )
+            }
             OilSettingsDivider()
             OilSettingsRow(
                 title = "「自动记账」通知渠道",

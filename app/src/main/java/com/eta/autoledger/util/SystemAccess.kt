@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.eta.autoledger.screenshot.ScreenshotAccessibilityService
 import com.eta.autoledger.screenshot.VisionHelper
+import com.eta.autoledger.notification.IslandNotifier
 import com.eta.autoledger.service.BillNotifier
 import com.eta.autoledger.service.LedgerNotificationListener
 
@@ -67,6 +68,9 @@ object SystemAccess {
     /** 通知总开关（含 Android 13+ 的 POST_NOTIFICATIONS 与用户手动关闭）。 */
     fun notificationGranted(context: Context): Boolean =
         NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    /** 系统是否允许本应用把通知提升为实况提醒（超级岛 / 流体云 / 原子岛等）。 */
+    fun promotedNotificationsGranted(context: Context): Boolean = IslandNotifier.canPostPromoted(context)
 
     /** 电池优化白名单：false 表示应用被省电策略约束。 */
     fun batteryUnrestricted(context: Context): Boolean {
@@ -138,8 +142,28 @@ object SystemAccess {
         if (!start(context, channelIntent) && !start(context, appIntent)) openAppDetails(context)
     }
 
-    fun openAppNotificationSettings(context: Context) {
-        start(context, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+    fun openAppNotificationSettings(context: Context): Boolean =
+        start(
+            context,
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+        )
+
+    /**
+     * Android 16 的实况提醒授权页。ColorOS / OxygenOS / realme UI 会把这一项显示为
+     * 「流体云显示实时活动」。部分 ROM 没有独立页面时退回应用通知设置。
+     */
+    fun openPromotedNotificationSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 36) {
+            val direct = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .putExtra(EXTRA_APP_UID, context.applicationInfo.uid)
+            if (start(context, direct)) return true
+        }
+        val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .putExtra(EXTRA_APP_UID, context.applicationInfo.uid)
+        return start(context, fallback) || start(context, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri(context)))
     }
 
     fun openAppDetails(context: Context) {

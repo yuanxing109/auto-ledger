@@ -93,10 +93,16 @@ object BillNotifier {
             .setAutoCancel(true)
             .setOngoing(prefs.persistentSingle)
             .addAction(Notification.Action.Builder(null, "撤销", undo).build())
-        // 单笔自动记账也可上岛/实况窗（受「超级岛·单笔」开关控制，失败自动降级）
+        // 单笔自动记账也走统一的实况提醒开关，失败自动降级普通通知。
         if (!silent) {
             com.eta.autoledger.notification.IslandNotifier.decorate(
-                context, builder, notifyTitle, notifyText, "$kind $sign$amountText", open, prefs.islandSingle,
+                context,
+                builder,
+                notifyTitle,
+                notifyText,
+                "$kind $sign$amountText",
+                open,
+                prefs.liveAlertsEnabled,
             )
         }
         runCatching { manager.notify(notifyId, builder.build()) }

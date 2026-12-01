@@ -1,6 +1,7 @@
 package com.eta.autoledger.data
 
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -260,6 +261,106 @@ class RuleEngineTest {
         assertEquals("转账", hit?.category)
     }
 
+    @Test
+    fun 商户关键词是必须命中的硬条件并返回备注模板() = runBlocking {
+        val rule = merchantRule("老王面馆规则", listOf("老王面馆"), "午餐 · {merchant}")
+        RuleEngine.ensureLoaded(FakeRuleDao(listOf(rule)))
+
+        assertNull(
+            RuleEngine.match(
+                RuleType.NOTICE,
+                "com.tencent.mm",
+                "微信支付 25.00 支付成功 瑞幸咖啡",
+            ),
+        )
+        val hit = RuleEngine.match(
+            RuleType.NOTICE,
+            "com.tencent.mm",
+            "微信支付 25.00 支付成功 老王面馆",
+        )
+        assertEquals("老王面馆", hit?.matchedMerchant)
+        assertEquals("午餐 · {merchant}", hit?.noteTemplate)
+        assertEquals("餐饮", hit?.category)
+    }
+
+    @Test
+    fun 多个商户规则命中时选择实际命中词更长的规则() = runBlocking {
+        val short = merchantRule("A短词", listOf("老王"), "短词")
+        val long = merchantRule("B长词", listOf("老王面馆"), "长词")
+        RuleEngine.ensureLoaded(FakeRuleDao(listOf(short, long)))
+
+        val hit = RuleEngine.match(
+            RuleType.NOTICE,
+            "com.tencent.mm",
+            "微信支付 25.00 支付成功 老王面馆",
+        )
+
+        assertEquals("B长词", hit?.ruleName)
+        assertEquals("老王面馆", hit?.matchedMerchant)
+    }
+
+    @Test
+    fun 商户规则未命中时仍可继续匹配宽泛规则() = runBlocking {
+        val specific = merchantRule("商户规则", listOf("老王面馆"), "午餐")
+        val broad = noticeRule(RuleEntity.CREATOR_USER, "宽泛规则", "com.tencent.mm")
+        RuleEngine.ensureLoaded(FakeRuleDao(listOf(specific, broad)))
+
+        val hit = RuleEngine.match(
+            RuleType.NOTICE,
+            "com.tencent.mm",
+            "微信支付 25.00 支付成功 瑞幸咖啡",
+        )
+
+        assertEquals("宽泛规则", hit?.ruleName)
+    }
+
+    @Test
+    fun 规则预览执行与真实入账相同的商户硬门禁() = runBlocking {
+        val rule = merchantRule("老王面馆规则", listOf("老王面馆"), "午餐")
+
+        assertNull(RuleEngine.previewRule(rule.patternJson, "微信支付 25.00 支付成功 瑞幸咖啡"))
+        assertNotNull(RuleEngine.previewRule(rule.patternJson, "微信支付 25.00 支付成功 老王面馆"))
+    }
+
+    @Test
+    fun 规则预览先做全角字符归一化() = runBlocking {
+        val rule = merchantRule("老王面馆规则", listOf("老王面馆"), "午餐")
+
+        val hit = RuleEngine.previewRule(
+            rule.patternJson,
+            "微信支付 ２５．００ 支付成功 老王面馆",
+        )
+
+        assertEquals(25.0, hit?.amount ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun 金额正则保留大小写与换行而关键词匹配不区分大小写() = runBlocking {
+        val json = JSONObject().apply {
+            put("v", 3)
+            put("type", RuleType.NOTICE)
+            put("app", "com.tencent.mm")
+            put("necessaryFields", JSONArray(listOf("amount", "direction")))
+            put("amount", JSONArray(listOf("PAY\\s*(\\d+\\.\\d{2})")))
+            put("expense", JSONArray(listOf("PAY")))
+            put("income", JSONArray())
+            put("block", JSONArray())
+            put("cats", JSONObject())
+        }.toString()
+
+        val hit = RuleEngine.previewRule(json, "PAY\n25.00", RuleType.NOTICE, "com.tencent.mm")
+
+        assertEquals(25.0, hit?.amount ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun 纯英文商户关键词使用词边界避免子串误命中() = runBlocking {
+        val rule = merchantRule("Luckin规则", listOf("Luckin"), "咖啡")
+
+        assertNull(RuleEngine.previewRule(rule.patternJson, "微信支付 25.00 支付成功 notluckin"))
+        assertNotNull(RuleEngine.previewRule(rule.patternJson, "微信支付 25.00 支付成功 Luckin Coffee"))
+    }
+
     // ── 坏数据与熔断 ──────────────────────────────────────────────────
 
     @Test
@@ -315,12 +416,12 @@ class RuleEngineTest {
     }
 
     @Test
-    fun 新种子规则写入v2默认必填能力() {
+    fun 新种子规则写入v3默认必填能力() {
         val rules = RuleSeed.systemRules()
         assertTrue(rules.isNotEmpty())
         rules.forEach { rule ->
             val json = JSONObject(rule.patternJson)
-            assertEquals(2, json.getInt("v"))
+            assertEquals(3, json.getInt("v"))
             val necessary = json.getJSONArray("necessaryFields")
             assertEquals("amount", necessary.getString(0))
             assertEquals("direction", necessary.getString(1))
@@ -351,6 +452,34 @@ class RuleEngineTest {
         """.trimIndent(),
         enabled = true,
         autoRecord = autoRecord,
+        updatedAt = 0L,
+    )
+
+    private fun merchantRule(
+        name: String,
+        merchant: List<String>,
+        note: String,
+    ): RuleEntity = RuleEntity(
+        id = RuleEntity.makeId(RuleType.NOTICE, "com.tencent.mm", name),
+        app = "com.tencent.mm",
+        type = RuleType.NOTICE,
+        name = name,
+        creator = RuleEntity.CREATOR_USER,
+        patternJson = JSONObject().apply {
+            put("v", 3)
+            put("type", RuleType.NOTICE)
+            put("app", "com.tencent.mm")
+            put("necessaryFields", JSONArray(listOf("amount", "direction", "merchant", "note")))
+            put("merchant", JSONArray(merchant))
+            put("note", note)
+            put("amount", JSONArray(listOf("微信支付\\s*(\\d+(?:\\.\\d{1,2})?)")))
+            put("expense", JSONArray(listOf("支付成功")))
+            put("income", JSONArray())
+            put("block", JSONArray())
+            put("cats", JSONObject().put("餐饮", JSONArray(listOf("老王面馆"))))
+        }.toString(),
+        enabled = true,
+        autoRecord = true,
         updatedAt = 0L,
     )
 

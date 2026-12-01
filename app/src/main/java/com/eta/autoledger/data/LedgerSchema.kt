@@ -35,6 +35,14 @@ internal object LedgerSchema {
         "CREATE INDEX IF NOT EXISTS index_Bill_transfer_pair_id ON Bill(transfer_pair_id)",
     )
 
+    /** v6 → v7：记录备注来源，自动合并时优先保留规则模板和手动编辑结果。 */
+    val V7_ADD_NOTE_ORIGIN: List<String> = listOf(
+        "ALTER TABLE Bill ADD COLUMN note_origin TEXT NOT NULL DEFAULT 'auto'",
+        "UPDATE Bill SET note_origin = 'manual' " +
+            "WHERE TRIM(source) NOT IN (" +
+            NoteOrigin.legacyAutoSources.joinToString { "'$it'" } + ")",
+    )
+
     /**
      * v4 新增的两张表。
      *

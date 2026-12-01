@@ -43,6 +43,10 @@ data class NotifyBill(
     val accountTail: String? = null,
     /** 动态规则或手工录入产生的子分类。 */
     val subCategory: String? = null,
+    /** 当前备注来源，供跨源合并和手动编辑保护使用。 */
+    val noteOrigin: String = NoteOrigin.AUTO,
+    /** 自动入账短时去重主体。固定模板备注不能代替原文或商户身份。 */
+    val dedupeSubject: String? = null,
     /**
      * 这条是否应当自动入库。
      *
@@ -63,6 +67,7 @@ data class NotifyBill(
         source = source,
         externalId = externalId,
         subCategory = subCategory,
+        noteOrigin = noteOrigin,
     )
 }
 

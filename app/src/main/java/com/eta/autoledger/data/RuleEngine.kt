@@ -3,6 +3,8 @@ package com.eta.autoledger.data
 import android.util.Log
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.text.Normalizer
+import java.util.Locale
 
 /**
  * 一条规则的命中结果。只描述「规则说了什么」，不负责落库 —— 落库是 [ParsePipeline] 的事。
@@ -18,6 +20,9 @@ data class RuleHit(
     val category: String?,
     val autoRecord: Boolean,
     val confidence: Float,
+    val matchedMerchant: String? = null,
+    val noteTemplate: String? = null,
+    val noteMode: String? = null,
 )
 
 /**
@@ -46,7 +51,7 @@ object RuleEngine {
     private val DIRECTIONS = setOf("income", "expense", "other")
 
     /** 当前内核能够验证的必填能力；未知名称不能假装已经满足。 */
-    private val KNOWN_NECESSARY_FIELDS = setOf("amount", "direction")
+    private val KNOWN_NECESSARY_FIELDS = setOf("amount", "direction", "merchant", "note")
 
     /** 缓存的规则列表，user 在前 system 在后，已按 [RuleEntity] 的查询顺序排好。 */
     @Volatile
@@ -81,9 +86,8 @@ object RuleEngine {
     /**
      * 保证缓存与数据库一致。已是最新则直接返回，不查库。
      *
-     * 先查 user 再查 system 然后拼接，而不是一条 `getAll()` 再排序：
-     * 排序键在 SQL 里，读出来是什么顺序就用什么顺序，避免 Kotlin 侧再排一次时
-     * 因为 `creator DESC` 的字典序（system > user）翻车。
+     * 先查 user 再查 system，再在每层内把商户规则排到宽泛规则前面。
+     * 同一具体级别保留 DAO 的 type/name 稳定顺序。
      */
     suspend fun ensureLoaded(dao: RuleDao) {
         val v = version.get()
@@ -94,7 +98,11 @@ object RuleEngine {
         val loaded = runCatching {
             val users = dao.getEnabledByCreator(RuleEntity.CREATOR_USER)
             val systems = dao.getEnabledByCreator(RuleEntity.CREATOR_SYSTEM)
-            (users + systems).mapNotNull { compile(it) }
+            val compiled = (users + systems).mapNotNull { compile(it) }
+            compiled.filter { it.creator == RuleEntity.CREATOR_USER }
+                .sortedByDescending { it.hasMerchantKeywords } +
+                compiled.filter { it.creator == RuleEntity.CREATOR_SYSTEM }
+                    .sortedByDescending { it.hasMerchantKeywords }
         }.getOrElse {
             Log.w(TAG, "加载规则失败，回退到内置解析", it)
             ok = false
@@ -114,7 +122,7 @@ object RuleEngine {
      * @param app   包名；短信传发送方号码（规则里 `app` 为 null 时代表任意来源）
      * @param body  已经归一化（NFKC）并压过空白的正文
      * @param creator 非空时只匹配该层规则；[ParsePipeline] 用它显式落实用户规则优先
-     * @return 第一条命中的规则结果；全部未命中返回 null，调用方回退到内置规则
+     * @return 优先级最高且实际命中的规则结果；全部未命中返回 null，调用方回退到内置规则
      */
     suspend fun match(
         type: String,
@@ -125,19 +133,30 @@ object RuleEngine {
         if (body.isBlank()) return null
         val rules = cached
         if (rules.isEmpty()) return null
+        val regexBody = normalizeForRegex(body)
+        val keywordBody = normalizeForMatching(regexBody)
+        var bestMerchantHit: RuleHit? = null
+        var bestMerchantLength = -1
         for (rule in rules) {
             if (rule.type != type) continue
             if (creator != null && rule.creator != creator) continue
             if (rule.app != null && rule.app != app) continue
             if (rule.id in poisoned) continue
-            val hit = runCatching { rule.match(body) }.getOrElse {
+            val matchedMerchant = rule.matchedMerchantIn(keywordBody)
+            if (rule.hasMerchantKeywords && matchedMerchant == null) continue
+            val hit = runCatching { rule.match(regexBody, keywordBody, matchedMerchant) }.getOrElse {
                 Log.w(TAG, "规则 ${rule.name} 匹配异常，熔断", it)
                 poisoned.add(rule.id)
                 null
             } ?: continue
-            return hit
+            if (!rule.hasMerchantKeywords) return bestMerchantHit ?: hit
+            val length = matchedMerchant.orEmpty().length
+            if (length > bestMerchantLength) {
+                bestMerchantHit = hit
+                bestMerchantLength = length
+            }
         }
-        return null
+        return bestMerchantHit
     }
 
     /**
@@ -145,12 +164,17 @@ object RuleEngine {
      *
      * 空正文、坏 JSON、被安全闸门拒绝的正则都返回 null，调用方只需展示“未命中”。
      */
-    suspend fun previewRule(patternJson: String, text: String): RuleHit? {
+    suspend fun previewRule(
+        patternJson: String,
+        text: String,
+        type: String = RuleType.SMS,
+        app: String? = null,
+    ): RuleHit? {
         if (text.isBlank()) return null
         val entity = RuleEntity(
             id = "preview",
-            app = null,
-            type = RuleType.SMS,
+            app = app,
+            type = type,
             name = "预览规则",
             creator = RuleEntity.CREATOR_USER,
             patternJson = patternJson,
@@ -158,7 +182,18 @@ object RuleEngine {
             autoRecord = true,
             updatedAt = 0L,
         )
-        return runCatching { compile(entity)?.match(text) }
+        return runCatching {
+            val compiled = compile(entity) ?: return@runCatching null
+            if (compiled.type != type || (compiled.app != null && compiled.app != app)) {
+                return@runCatching null
+            }
+            val regexBody = normalizeForRegex(text)
+            if (regexBody.isBlank()) return@runCatching null
+            val keywordBody = normalizeForMatching(regexBody)
+            val matchedMerchant = compiled.matchedMerchantIn(keywordBody)
+            if (compiled.hasMerchantKeywords && matchedMerchant == null) return@runCatching null
+            compiled.match(regexBody, keywordBody, matchedMerchant)
+        }
             .onFailure { Log.w(TAG, "规则预览失败", it) }
             .getOrNull()
     }
@@ -188,8 +223,8 @@ object RuleEngine {
         // 一条可用的金额正则都没有，这条规则不可能产出账单，直接丢弃
         if (amountPatterns.isEmpty()) return null
 
-        val expenseWords = json.stringList("expense")
-        val incomeWords = json.stringList("income")
+        val expenseWords = normalizedWords(json.stringList("expense"))
+        val incomeWords = normalizedWords(json.stringList("income"))
         val forcedDirection = json.optString("direction").takeIf { it in DIRECTIONS }
         if ("direction" in necessaryFields &&
             forcedDirection == null &&
@@ -197,6 +232,32 @@ object RuleEngine {
             incomeWords.isEmpty()
         ) {
             Log.w(TAG, "规则 ${entity.name} 缺少方向证据，跳过")
+            return null
+        }
+
+        val merchantKeywords = json.stringList("merchant")
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+            .map { MerchantKeyword(it, normalizeForMatching(it)) }
+            .filter { it.normalized.isNotEmpty() }
+        val rawNote = json.optString("note").trim().takeIf(String::isNotEmpty)
+        val noteMode = rawNote?.let {
+            RuleNoteTemplate.normalizeMode(json.optString("noteMode"), it)
+        }
+        val noteError = rawNote?.let {
+            RuleNoteTemplate.validationError(it, merchantKeywords.isNotEmpty(), noteMode.orEmpty())
+        }
+        val noteTemplate = rawNote?.takeIf { noteError == null }
+        if (noteError != null) {
+            Log.w(TAG, "规则 ${entity.name} 的备注模板被忽略：$noteError")
+        }
+        if ("merchant" in necessaryFields && merchantKeywords.isEmpty()) {
+            Log.w(TAG, "规则 ${entity.name} 声明了商户必填能力，但没有商户关键词")
+            return null
+        }
+        if ("note" in necessaryFields && noteTemplate == null) {
+            Log.w(TAG, "规则 ${entity.name} 声明了备注必填能力，但模板无效")
             return null
         }
 
@@ -210,8 +271,11 @@ object RuleEngine {
             amountPatterns = amountPatterns,
             expenseWords = expenseWords,
             incomeWords = incomeWords,
-            blockWords = json.stringList("block"),
-            categories = json.stringListMap("cats"),
+            blockWords = normalizedWords(json.stringList("block")),
+            categories = json.stringListMap("cats").mapValues { (_, words) -> normalizedWords(words) },
+            merchantKeywords = merchantKeywords,
+            noteTemplate = noteTemplate,
+            noteMode = noteMode,
             forcedDirection = forcedDirection,
         )
     }
@@ -229,6 +293,9 @@ object RuleEngine {
         val incomeWords: List<String>,
         val blockWords: List<String>,
         val categories: Map<String, List<String>>,
+        val merchantKeywords: List<MerchantKeyword>,
+        val noteTemplate: String?,
+        val noteMode: String?,
         /**
          * 规则显式声明的方向（`pattern_json` 的 `direction` 字段）。
          *
@@ -238,6 +305,21 @@ object RuleEngine {
         val forcedDirection: String?,
     ) {
 
+        val hasMerchantKeywords: Boolean get() = merchantKeywords.isNotEmpty()
+
+        fun matchedMerchantIn(normalizedBody: String): String? {
+            if (merchantKeywords.isEmpty()) return null
+            var best: MerchantKeyword? = null
+            merchantKeywords.forEach { keyword ->
+                if (keyword.matches(normalizedBody) &&
+                    keyword.normalized.length > (best?.normalized?.length ?: -1)
+                ) {
+                    best = keyword
+                }
+            }
+            return best?.label
+        }
+
         /**
          * 命中判定。顺序即语义，改动前先读注释。
          *
@@ -246,11 +328,11 @@ object RuleEngine {
          * 3. 金额正则逐条试，取第一条能解析出合法金额的。
          * 4. 分类从 `cats` 里按命中词数挑，多者优先。
          */
-        suspend fun match(body: String): RuleHit? {
-            if (blockWords.any { body.contains(it) }) return null
+        suspend fun match(regexBody: String, keywordBody: String, matchedMerchant: String?): RuleHit? {
+            if (blockWords.any { keywordBody.contains(it) }) return null
 
-            val expenseHits = expenseWords.count { body.contains(it) }
-            val incomeHits = incomeWords.count { body.contains(it) }
+            val expenseHits = expenseWords.count { keywordBody.contains(it) }
+            val incomeHits = incomeWords.count { keywordBody.contains(it) }
             if (forcedDirection == null && expenseHits == 0 && incomeHits == 0) {
                 // 没有强制方向，正文也没有任何收支词：不得默认成支出。
                 return null
@@ -261,8 +343,8 @@ object RuleEngine {
                 else -> "expense"
             }
 
-            val amount = extractAmount(body) ?: return null
-            val category = pickCategory(body, direction)
+            val amount = extractAmount(regexBody) ?: return null
+            val category = pickCategory(keywordBody, direction)
             val confidence = when {
                 amountPatterns.isNotEmpty() && (expenseHits + incomeHits) > 0 -> 0.9f
                 else -> 0.75f
@@ -275,6 +357,9 @@ object RuleEngine {
                 category = category,
                 autoRecord = autoRecord,
                 confidence = confidence,
+                matchedMerchant = matchedMerchant,
+                noteTemplate = noteTemplate,
+                noteMode = noteMode,
             )
         }
 
@@ -312,6 +397,29 @@ object RuleEngine {
         }
     }
 }
+
+private data class MerchantKeyword(val label: String, val normalized: String) {
+    private val asciiBoundary = if (normalized.all { it.code < 128 }) {
+        Regex("(?<![A-Za-z0-9])${Regex.escape(normalized)}(?![A-Za-z0-9])")
+    } else {
+        null
+    }
+
+    fun matches(normalizedBody: String): Boolean =
+        asciiBoundary?.containsMatchIn(normalizedBody) ?: normalizedBody.contains(normalized)
+}
+
+private fun normalizedWords(words: List<String>): List<String> =
+    words.map(::normalizeForMatching).filter(String::isNotEmpty)
+
+private fun normalizeForRegex(text: String): String = runCatching {
+    Normalizer.normalize(text, Normalizer.Form.NFKC)
+}.getOrDefault(text)
+
+private fun normalizeForMatching(text: String): String = normalizeForRegex(text)
+    .lowercase(Locale.ROOT)
+    .replace(Regex("\\s+"), " ")
+    .trim()
 
 /** `JSONObject.getJSONArray(name)` → `List<String>`，缺失或类型不符返回空表。 */
 private fun JSONObject.stringList(name: String): List<String> {

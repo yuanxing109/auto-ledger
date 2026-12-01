@@ -18,9 +18,8 @@ interface RuleDao {
     /**
      * 全量规则，按 creator 再按 type 排。
      *
-     * 排序不是装饰：规则是有优先级的（先匹配到的先算），
-     * 排序放在 SQL 里而不是调用方 sort，能让「取出来的顺序」和「匹配顺序」永远一致，
-     * 避免两处各写一遍排序逻辑然后悄悄分叉。
+     * DAO 只提供稳定基础顺序。引擎加载后会先按「商户规则优先于宽泛规则」重排，
+     * 同一具体级别再沿用这里的 type/name 顺序，避免 SQL 与运行时各维护一套比较器。
      */
     @Query("SELECT * FROM rule ORDER BY creator DESC, type ASC, name ASC")
     suspend fun getAll(): List<RuleEntity>
@@ -28,8 +27,7 @@ interface RuleDao {
     /**
      * 按 creator 取启用中的规则。
      *
-     * `creator DESC` 让 "user" 排在 "system" 前面（u > s），也就是用户规则优先于内置规则 ——
-     * 这正是「用户能覆盖内置行为」的实现方式，不需要额外的优先级字段。
+     * 按 creator 分层读取保证用户规则始终先于系统规则。层内由 RuleEngine 按具体性排序。
      */
     @Query("SELECT * FROM rule WHERE creator = :creator AND enabled = 1 ORDER BY type ASC, name ASC")
     suspend fun getEnabledByCreator(creator: String): List<RuleEntity>

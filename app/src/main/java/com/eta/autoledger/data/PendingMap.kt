@@ -17,6 +17,8 @@ data class PendingBill(
     val channel: NotifyChannel,
     val subCategory: String?,
     val accountTail: String? = null,
+    val noteOrigin: String = NoteOrigin.AUTO,
+    val dedupeSubject: String? = null,
 )
 
 /**

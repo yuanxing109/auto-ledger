@@ -7,8 +7,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.eta.autoledger.data.NotifyBill
 import com.eta.autoledger.data.NotifyChannel
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -25,6 +27,11 @@ class BillFlowNotificationInstrumentedTest {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val entryId = 900_001L
     private val notifyId = BillFlowCoordinator.flowNotifyId(entryId)
+
+    @Before
+    fun requireNotificationPermission() {
+        assumeTrue("设备未授权通知权限，跳过读取 activeNotifications", manager.areNotificationsEnabled())
+    }
 
     @After
     fun tearDown() {

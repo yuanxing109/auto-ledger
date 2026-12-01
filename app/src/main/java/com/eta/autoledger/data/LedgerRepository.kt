@@ -288,13 +288,14 @@ object LedgerRepository {
     suspend fun addAutoParsed(
         context: Context,
         entries: List<LedgerEntry>,
+        dedupeSubjects: List<String?> = List(entries.size) { null },
     ): Int = autoParsedMutex.withLock {
         if (entries.isEmpty()) return@withLock 0
         val now = System.currentTimeMillis()
         val dao = dao(context)
         var added = 0
 
-        for (raw in entries) {
+        for ((index, raw) in entries.withIndex()) {
             val entry = raw.normalized()
             val stamp = entry.timeMillis.takeIf { it > 0 } ?: now
             val candidates = dao.timedMergeCandidates(
@@ -313,7 +314,9 @@ object LedgerRepository {
                 continue
             }
 
-            val merchant = entry.note.ifBlank { entry.category }
+            val merchant = dedupeSubjects.getOrNull(index)
+                ?.takeIf(String::isNotBlank)
+                ?: entry.note.ifBlank { entry.category }
             if (!ParseDedup.accept(ParseDedup.fingerprint(entry.amount, merchant, stamp), now)) continue
             // 统一走导入入口，保持单号/毫秒指纹去重与转账配对共用同一条写路径。
             added += addImported(context, listOf(entry))

@@ -17,6 +17,7 @@ import com.eta.autoledger.data.CategoryInference
 import com.eta.autoledger.data.CategoryStore
 import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.data.MatchSource
+import com.eta.autoledger.data.NoteOrigin
 import com.eta.autoledger.network.AiClient
 import com.eta.autoledger.network.AiPrompt
 import com.eta.autoledger.network.AiResponseFormatException
@@ -173,6 +174,7 @@ object VisionHelper {
             subCategory = entry.subCategory,
             time = entry.time,
             note = entry.note,
+            noteOrigin = NoteOrigin.MANUAL,
             source = "截屏记账",
             externalId = externalIdPrefix?.let { "$it:$index" },
         )

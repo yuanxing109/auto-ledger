@@ -25,7 +25,7 @@ object RuleSeed {
      * 不认得就跳过该条规则（而不是猜）。这样「新版本写入的新结构」在旧版本 App 上
      * 表现为「这条规则不生效」，而不是解析崩掉。
      */
-    const val PATTERN_VERSION = 2
+    const val PATTERN_VERSION = 3
 
     /** 新 JSON 契约的默认必填能力。旧 JSON 缺失该字段时使用同一份默认值。 */
     val DEFAULT_NECESSARY_FIELDS = listOf("amount", "direction")

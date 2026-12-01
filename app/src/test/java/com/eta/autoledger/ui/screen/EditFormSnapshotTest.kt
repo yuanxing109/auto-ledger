@@ -1,6 +1,7 @@
 package com.eta.autoledger.ui.screen
 
 import com.eta.autoledger.data.LedgerEntry
+import com.eta.autoledger.data.NoteOrigin
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -37,6 +38,7 @@ class EditFormSnapshotTest {
         assertEquals("购物", updated.category)
         assertEquals("原时间保持不变", original.time, updated.time)
         assertEquals("原时间戳保持不变", original.timeMillis, updated.timeMillis)
+        assertEquals(original.noteOrigin, updated.noteOrigin)
     }
 
     @Test
@@ -56,6 +58,7 @@ class EditFormSnapshotTest {
         assertEquals("瑞幸咖啡", updated.note)
         assertEquals("奶茶咖啡", updated.subCategory)
         assertEquals("2026-11-30 18:30", updated.time)
+        assertEquals(NoteOrigin.MANUAL, updated.noteOrigin)
     }
 
     @Test

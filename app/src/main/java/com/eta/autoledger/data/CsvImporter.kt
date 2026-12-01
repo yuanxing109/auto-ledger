@@ -240,6 +240,7 @@ object CsvImporter {
                 source = source,
                 externalId = externalId,
                 subCategory = subCategory,
+                noteOrigin = NoteOrigin.MANUAL,
             )
         }
         return result

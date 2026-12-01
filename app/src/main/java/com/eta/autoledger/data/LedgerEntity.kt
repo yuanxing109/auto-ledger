@@ -6,6 +6,37 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.compose.runtime.Immutable
 
+/** 备注来源决定跨源合并时谁能覆盖谁。数值只在内部比较，字符串便于数据库备份和排查。 */
+object NoteOrigin {
+    const val AUTO = "auto"
+    const val RULE = "rule"
+    const val MANUAL = "manual"
+
+    internal val legacyAutoSources = setOf(
+        "支付宝通知",
+        "微信通知",
+        "银行通知",
+        "短信记账",
+        "通知记账",
+    )
+
+    fun normalize(value: String?): String = when (value) {
+        RULE -> RULE
+        MANUAL -> MANUAL
+        else -> AUTO
+    }
+
+    fun rank(value: String?): Int = when (normalize(value)) {
+        MANUAL -> 20
+        RULE -> 10
+        else -> 0
+    }
+
+    /** 旧数据没有来源字段时，按历史 source 保守推断备注归属。 */
+    fun fromLegacySource(source: String?): String =
+        if (source?.trim()?.let(legacyAutoSources::contains) == true) AUTO else MANUAL
+}
+
 @Entity(
     tableName = "Bill",
     indices = [
@@ -73,4 +104,8 @@ data class LedgerEntry(
     /** 成对转账共享的标识；非转账或用户解除合并后为 NULL。 */
     @ColumnInfo(name = "transfer_pair_id")
     val transferPairId: String? = null,
+
+    /** 当前备注由原文、规则模板还是手动编辑产生。 */
+    @ColumnInfo(name = "note_origin", defaultValue = "'auto'")
+    val noteOrigin: String = NoteOrigin.AUTO,
 )

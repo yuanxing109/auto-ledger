@@ -93,6 +93,26 @@ class ParsePipelineTest {
     }
 
     @Test
+    fun 商户规则渲染备注并保留独立去重主体() = runBlocking {
+        val rule = merchantRule(
+            name = "老王面馆",
+            merchant = listOf("老王面馆"),
+            note = "{merchant} · 午餐",
+        )
+        val bill = ParsePipeline.parse(
+            raw = wechatRaw("25.00 老王面馆 支付成功"),
+            cats = cats(),
+            dao = FakeRuleDao(listOf(rule)),
+        )
+
+        assertNotNull(bill)
+        assertEquals("餐饮", bill!!.category)
+        assertEquals("老王面馆 · 午餐", bill.note)
+        assertEquals(NoteOrigin.RULE, bill.noteOrigin)
+        assertEquals("老王面馆", bill.dedupeSubject)
+    }
+
+    @Test
     fun 规则里的分类被用户删掉时回退到其他而不是丢账() = runBlocking {
         val dao = FakeRuleDao(listOf(userRule("我的微信", "com.tencent.mm", category = "已删除的分类")))
         val bill = ParsePipeline.parse(raw = wechatRaw("微信支付 12.34 支付成功"), cats(), dao = dao)
@@ -397,6 +417,24 @@ class ParsePipelineTest {
     }
 
     @Test
+    fun 规则备注优先于Pending阶段更长的原备注() = runBlocking {
+        val pending = wechatRaw("25.00 老王面馆 下单成功")
+        assertNull(ParsePipeline.parse(raw = pending, cats(), dao = null))
+
+        val rule = merchantRule("老王面馆", listOf("老王面馆"), "{merchant} · 午餐")
+        val confirmed = ParsePipeline.parse(
+            raw = wechatRaw("25.00 老王面馆 支付成功"),
+            cats = cats(),
+            dao = FakeRuleDao(listOf(rule)),
+        )
+
+        assertNotNull(confirmed)
+        assertEquals("老王面馆 · 午餐", confirmed!!.note)
+        assertEquals(NoteOrigin.RULE, confirmed.noteOrigin)
+        assertEquals(0, PendingMap.size())
+    }
+
+    @Test
     fun 跨主分类确认时不继承Pending子分类而是绑定自身默认子分类() = runBlocking {
         val pending = wechatRaw("微信支付 12.34元 下单成功，美团外卖").copy(
             postTime = 1_700_000_000_000,
@@ -504,6 +542,30 @@ class ParsePipelineTest {
         """.trimIndent(),
         enabled = true,
         autoRecord = autoRecord,
+        updatedAt = 0L,
+    )
+
+    private fun merchantRule(
+        name: String,
+        merchant: List<String>,
+        note: String,
+    ): RuleEntity = RuleEntity(
+        id = RuleEntity.makeId(RuleType.NOTICE, "com.tencent.mm", name),
+        app = "com.tencent.mm",
+        type = RuleType.NOTICE,
+        name = name,
+        creator = RuleEntity.CREATOR_USER,
+        patternJson = """
+            {"v":3,"type":"notice","app":"com.tencent.mm",
+             "necessaryFields":["amount","direction","merchant","note"],
+             "merchant":${merchant.joinToString(prefix = "[", postfix = "]") { "\"$it\"" }},
+             "note":"${note.replace("\"", "\\\"")}",
+             "amount":["微信支付\\s*(\\d+(?:\\.\\d{1,2})?)"],
+             "expense":["支付成功"],"income":[],"block":[],
+             "cats":{"餐饮":["老王面馆"]}}
+        """.trimIndent(),
+        enabled = true,
+        autoRecord = true,
         updatedAt = 0L,
     )
 

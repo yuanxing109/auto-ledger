@@ -100,6 +100,52 @@ class ParseDedupTest {
     }
 
     @Test
+    fun `规则备注优先于更长的原文备注`() {
+        val raw = mergeEntry(
+            id = 1L,
+            timeMillis = 1_700_000_000_000L,
+            source = "招商银行通知",
+            note = "招商银行 您账户0306于17:50在财付通-微信支付-老王面馆消费25.00元",
+            noteOrigin = NoteOrigin.AUTO,
+        )
+        val ruled = mergeEntry(
+            id = 2L,
+            timeMillis = raw.timeMillis + 1_000L,
+            source = "微信通知",
+            note = "老王面馆 · 午餐",
+            noteOrigin = NoteOrigin.RULE,
+        )
+
+        val merged = ParseDedup.mergeRecords(raw, ruled)
+
+        assertEquals("老王面馆 · 午餐", merged.note)
+        assertEquals(NoteOrigin.RULE, merged.noteOrigin)
+    }
+
+    @Test
+    fun `空白手动备注不能覆盖规则备注`() {
+        val ruled = mergeEntry(
+            id = 1L,
+            timeMillis = 1_700_000_000_000L,
+            source = "微信通知",
+            note = "老王面馆 · 午餐",
+            noteOrigin = NoteOrigin.RULE,
+        )
+        val blankManual = mergeEntry(
+            id = 2L,
+            timeMillis = ruled.timeMillis + 1_000L,
+            source = "手动记账",
+            note = "",
+            noteOrigin = NoteOrigin.MANUAL,
+        )
+
+        val merged = ParseDedup.mergeRecords(ruled, blankManual)
+
+        assertEquals("老王面馆 · 午餐", merged.note)
+        assertEquals(NoteOrigin.RULE, merged.noteOrigin)
+    }
+
+    @Test
     fun `钱包和银行五分钟内同额同向也可合并`() {
         val bank = mergeEntry(1L, 1_700_000_000_000L, "银行通知")
         val wallet = mergeEntry(2L, bank.timeMillis + 4 * 60_000L, "支付宝通知")
@@ -160,6 +206,7 @@ class ParseDedupTest {
         source: String,
         note: String = "消费22.00元",
         category: String = "消费",
+        noteOrigin: String = NoteOrigin.AUTO,
     ): LedgerEntry = LedgerEntry(
         id = id,
         amount = 22.0,
@@ -168,6 +215,7 @@ class ParseDedupTest {
         time = "2026-11-26 17:50",
         timeMillis = timeMillis,
         note = note,
+        noteOrigin = noteOrigin,
         source = source,
     )
 

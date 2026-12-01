@@ -51,6 +51,8 @@
 
 `ParsePipeline.matchUserRule()` 只匹配 `creator = "user"` 的启用规则。命中后直接生成账单，不再运行系统规则。
 
+用户规则层内，配置了商户关键词的规则优先于宽泛规则；多条商户规则同时命中时选择实际命中词最长的一条。同一具体级别仍按稳定规则顺序匹配。
+
 ### 3.4 系统规则
 
 `ParsePipeline.matchSystemRule()` 只匹配 `creator = "system"` 的启用规则。系统规则由 `RuleSeed` 播种，用户只能启停，不能编辑或删除。
@@ -69,11 +71,13 @@
 | `app` | 包名或短信发送方；空值表示任意来源 |
 | `type` | `notice`、`sms`、`ocr` |
 | `creator` | `user` 或 `system` |
-| `patternJson` | 金额、方向、阻断词、分类词等配置 |
+| `patternJson` | 金额、方向、阻断词、分类词、商户触发词和备注模板等配置 |
 | `enabled` | 是否参与匹配 |
 | `autoRecord` | 命中后是否自动写入 |
 
 规则 JSON 必须包含可验证的 `amount` 与 `direction` 能力。`RuleSafety` 会拒绝明显不安全的回溯正则。
+
+用户规则可选配置 `merchant` 与 `note`。`merchant` 是必须命中的交易对方关键词数组，任意一个命中即可，多个词同时命中时使用最长词。`note` 支持固定文本或模板，模板变量限定为 `{merchant}`、`{amount}`、`{direction}`、`{category}`。旧规则没有这两个字段时继续沿用原文备注。
 
 规则引擎有三层保护：
 
@@ -124,9 +128,10 @@
 
 `chooseMergeTarget()` 选择时间差最小的候选，时间差相同取较小 ID。
 
-`mergeRecords()` 保留已有记录 ID 和 `externalId`，按以下信息量选择备注和分类：
+`mergeRecords()` 保留已有记录 ID 和 `externalId`，备注先按来源优先级选择，再按以下信息量选择分类：
 
-- 备注长度。
+- 备注来源优先级为手动编辑、规则模板、自动原文。
+- 同一来源优先级下比较备注长度。
 - 是否包含卡号后四位。
 - 主分类是否有效且不为“其他”。
 - 是否存在子分类。

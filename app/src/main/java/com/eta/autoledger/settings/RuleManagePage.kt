@@ -8,6 +8,8 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,13 +44,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.data.LedgerDatabase
+import com.eta.autoledger.data.CategoryStore
 import com.eta.autoledger.data.RuleEntity
 import com.eta.autoledger.data.RuleEngine
+import com.eta.autoledger.data.RuleNoteTemplate
 import com.eta.autoledger.data.RuleSafety
 import com.eta.autoledger.data.RuleSeed
 import com.eta.autoledger.data.RuleType
@@ -82,6 +87,10 @@ import org.json.JSONObject
 /** 新建规则时预填的金额正则：优先带千分位的写法，其次普通小数，末尾必须带「元」。 */
 private const val DEFAULT_AMOUNT_REGEX =
     MoneyPatterns.EDITOR_DEFAULT
+
+private const val NOTE_MODE_RAW = "raw"
+private const val NOTE_MODE_FIXED = "fixed"
+private const val NOTE_MODE_TEMPLATE = "template"
 
 @Composable
 fun RuleManagePage() {
@@ -201,7 +210,10 @@ fun RuleManagePage() {
                 }
             }
 
-            OilHintText("执行顺序：全局词库拥有最高一票否决权 → 我的自定义规则 → 系统默认规则。")
+            OilHintText(
+                "执行顺序：全局词库拥有最高一票否决权 → 我的自定义规则 → 系统默认规则。" +
+                    "同一层内优先匹配商户关键词更长的具体规则。",
+            )
         }
     }
 
@@ -518,7 +530,18 @@ private fun ruleSubtitle(rule: RuleEntity): String {
     }
     val target = rule.app ?: "全部应用"
     val mode = if (rule.autoRecord) "自动入账" else "仅提示"
-    return "$type · $target · $mode"
+    val pattern = runCatching { JSONObject(rule.patternJson) }.getOrNull()
+    val merchantCount = pattern?.optJSONArray("merchant")?.length() ?: 0
+    val noteMode = pattern?.optString("note")
+        ?.takeIf(String::isNotBlank)
+        ?.let { RuleNoteTemplate.normalizeMode(pattern.optString("noteMode"), it) }
+    val extras = buildList {
+        if (merchantCount > 0) add("商户限定 $merchantCount")
+        if (noteMode != null) {
+            add(if (noteMode == RuleNoteTemplate.MODE_FIXED) "固定备注" else "模板备注")
+        }
+    }
+    return (listOf(type, target, mode) + extras).joinToString(" · ")
 }
 
 @Composable
@@ -529,6 +552,7 @@ private fun RuleEditorDialog(
     onSave: (RuleEntity) -> Unit,
     onDelete: (RuleEntity) -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val initial = remember(show, seed) { readRuleFields(seed) }
 
@@ -542,11 +566,43 @@ private fun RuleEditorDialog(
     var expenseText by remember(show, seed) { mutableStateOf(initial.expense.joinToString("，")) }
     var incomeText by remember(show, seed) { mutableStateOf(initial.income.joinToString("，")) }
     var blockText by remember(show, seed) { mutableStateOf(initial.block.joinToString("，")) }
+    var merchantText by remember(show, seed) { mutableStateOf(initial.merchant.joinToString("，")) }
+    var noteMode by remember(show, seed) {
+        mutableStateOf(
+            initial.note?.let { initial.noteMode ?: RuleNoteTemplate.normalizeMode(null, it) }
+                ?: NOTE_MODE_RAW,
+        )
+    }
+    var noteText by remember(show, seed) { mutableStateOf(initial.note.orEmpty()) }
     var catsText by remember(show, seed) { mutableStateOf(formatCategories(initial.categories)) }
     var direction by remember(show, seed) { mutableStateOf(initial.direction ?: "") }
     var testBody by remember(show) { mutableStateOf("") }
     var testResult by remember(show) { mutableStateOf<String?>(null) }
+    var testPassed by remember(show) { mutableStateOf<Boolean?>(null) }
+    var previewRequest by remember(show) { mutableIntStateOf(0) }
     var error by remember(show) { mutableStateOf<String?>(null) }
+
+    fun invalidatePreview() {
+        previewRequest++
+        testResult = null
+        testPassed = null
+        error = null
+    }
+
+    val merchantTokens = tokens(merchantText)
+    val noteValidationError = if (noteMode == NOTE_MODE_RAW) {
+        null
+    } else {
+        RuleNoteTemplate.validationError(
+            template = noteText,
+            hasMerchant = merchantTokens.isNotEmpty(),
+            mode = if (noteMode == NOTE_MODE_FIXED) {
+                RuleNoteTemplate.MODE_FIXED
+            } else {
+                RuleNoteTemplate.MODE_TEMPLATE
+            },
+        )
+    }
 
     OilDialog(
         show = show,
@@ -571,14 +627,14 @@ private fun RuleEditorDialog(
             EditorField(
                 label = "规则名称",
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = { name = it; invalidatePreview() },
                 placeholder = "例如：招商银行入账",
             )
 
             EditorField(
                 label = "目标应用包名",
                 value = app,
-                onValueChange = { app = it },
+                onValueChange = { app = it; invalidatePreview() },
                 placeholder = "留空表示全部应用，如 com.tencent.mm",
             )
 
@@ -590,7 +646,7 @@ private fun RuleEditorDialog(
                     "识图" to RuleType.OCR,
                 ),
                 selected = type,
-                onSelect = { type = it },
+                onSelect = { type = it; invalidatePreview() },
             )
 
             OilText("收支方向", style = OilTheme.typography.caption, color = OilTheme.colors.inkMuted)
@@ -602,13 +658,13 @@ private fun RuleEditorDialog(
                     "其他" to "other",
                 ),
                 selected = direction,
-                onSelect = { direction = it },
+                onSelect = { direction = it; invalidatePreview() },
             )
 
             EditorField(
                 label = "金额正则（每行一条，第 1 个分组即金额）",
                 value = amountText,
-                onValueChange = { amountText = it },
+                onValueChange = { amountText = it; invalidatePreview() },
                 placeholder = DEFAULT_AMOUNT_REGEX,
                 minLines = 3,
             )
@@ -616,7 +672,7 @@ private fun RuleEditorDialog(
             EditorField(
                 label = "支出词（逗号或换行分隔）",
                 value = expenseText,
-                onValueChange = { expenseText = it },
+                onValueChange = { expenseText = it; invalidatePreview() },
                 placeholder = "支付，消费，扣款",
                 minLines = 2,
             )
@@ -624,7 +680,7 @@ private fun RuleEditorDialog(
             EditorField(
                 label = "收入词",
                 value = incomeText,
-                onValueChange = { incomeText = it },
+                onValueChange = { incomeText = it; invalidatePreview() },
                 placeholder = "向您支付，您收到，入账",
                 minLines = 2,
             )
@@ -632,15 +688,54 @@ private fun RuleEditorDialog(
             EditorField(
                 label = "拦截词（命中即整条不匹配）",
                 value = blockText,
-                onValueChange = { blockText = it },
+                onValueChange = { blockText = it; invalidatePreview() },
                 placeholder = "验证码，广告，账单已出",
                 minLines = 2,
             )
 
             EditorField(
+                label = "商户/交易对方关键词（可选）",
+                value = merchantText,
+                onValueChange = { merchantText = it; invalidatePreview() },
+                placeholder = "老王面馆，瑞幸，Luckin",
+                minLines = 2,
+                supportingText = "填写后至少命中一个关键词，多个词用逗号或换行分隔。",
+            )
+
+            OilText("自动备注", style = OilTheme.typography.caption, color = OilTheme.colors.inkMuted)
+            ChoiceRow(
+                options = listOf(
+                    "沿用原文" to NOTE_MODE_RAW,
+                    "固定文本" to NOTE_MODE_FIXED,
+                    "模板" to NOTE_MODE_TEMPLATE,
+                ),
+                selected = noteMode,
+                onSelect = { noteMode = it; invalidatePreview() },
+            )
+            if (noteMode != NOTE_MODE_RAW) {
+                EditorField(
+                    label = if (noteMode == NOTE_MODE_FIXED) "备注文本" else "备注模板",
+                    value = noteText,
+                    onValueChange = { noteText = it; invalidatePreview() },
+                    placeholder = if (noteMode == NOTE_MODE_FIXED) {
+                        "午餐"
+                    } else {
+                        "{merchant} · 午餐"
+                    },
+                    minLines = 2,
+                    isError = noteValidationError != null,
+                    supportingText = noteValidationError ?: if (noteMode == NOTE_MODE_FIXED) {
+                        "按固定文本写入备注，最多 ${RuleNoteTemplate.MAX_LENGTH} 字。"
+                    } else {
+                        "支持 {merchant}、{amount}、{direction}、{category}，最多 ${RuleNoteTemplate.MAX_LENGTH} 字。"
+                    },
+                )
+            }
+
+            EditorField(
                 label = "分类（每行「分类名: 词1,词2」）",
                 value = catsText,
-                onValueChange = { catsText = it },
+                onValueChange = { catsText = it; invalidatePreview() },
                 placeholder = "其他: 服务费,项目\n退款: 退款,退回",
                 minLines = 2,
             )
@@ -657,7 +752,7 @@ private fun RuleEditorDialog(
                 }
                 com.eta.autoledger.ui.components.OilSwitch(
                     checked = autoRecord,
-                    onCheckedChange = { autoRecord = it },
+                    onCheckedChange = { autoRecord = it; invalidatePreview() },
                 )
             }
 
@@ -667,7 +762,10 @@ private fun RuleEditorDialog(
             EditorField(
                 label = "粘贴一条短信或通知原文",
                 value = testBody,
-                onValueChange = { testBody = it; testResult = null },
+                onValueChange = {
+                    testBody = it
+                    invalidatePreview()
+                },
                 placeholder = "【招商银行】您账户…向您支付项目服务费19.40元",
                 minLines = 3,
             )
@@ -675,6 +773,16 @@ private fun RuleEditorDialog(
                 text = "测试匹配",
                 primary = false,
                 onClick = {
+                    if (noteValidationError != null) {
+                        testPassed = false
+                        testResult = noteValidationError
+                        return@DialogButton
+                    }
+                    if (testBody.isBlank()) {
+                        testPassed = false
+                        testResult = "未测试：请先粘贴一条短信或通知原文"
+                        return@DialogButton
+                    }
                     val patternJson = buildRulePatternJson(
                         type = type,
                         app = app.trim().ifBlank { null },
@@ -682,29 +790,68 @@ private fun RuleEditorDialog(
                         expense = tokens(expenseText),
                         income = tokens(incomeText),
                         block = tokens(blockText),
+                        merchant = merchantTokens,
+                        note = noteText.takeIf { noteMode != NOTE_MODE_RAW },
+                        noteMode = noteMode.takeIf { noteMode != NOTE_MODE_RAW },
                         categories = parseCategories(catsText),
                         direction = direction.ifBlank { null },
                     )
+                    val requestId = ++previewRequest
                     scope.launch {
                         val hit = withContext(Dispatchers.IO) {
-                            RuleEngine.previewRule(patternJson, testBody)
+                            RuleEngine.previewRule(
+                                patternJson = patternJson,
+                                text = testBody,
+                                type = type,
+                                app = app.trim().ifBlank { null },
+                            )
                         }
+                        if (requestId != previewRequest) return@launch
                         testResult = if (hit == null) {
-                            "未命中：拦截词、方向证据或金额至少有一项不满足"
+                            testPassed = false
+                            "未命中：请检查商户关键词、拦截词、方向证据、金额正则和来源类型"
                         } else {
+                            testPassed = true
                             val directionText = when (hit.type) {
                                 "income" -> "收入"
                                 "expense" -> "支出"
                                 else -> "其他"
                             }
+                            val allowedCategories = CategoryStore.names(
+                                context,
+                                when (hit.type) {
+                                    "income" -> 1
+                                    "other" -> 2
+                                    else -> 0
+                                },
+                            )
+                            val category = hit.category?.takeIf(allowedCategories::contains)
+                                ?: allowedCategories.firstOrNull { it == "其他" }
+                                ?: allowedCategories.firstOrNull()
+                                ?: "其他"
+                            val note = hit.noteTemplate?.let { template ->
+                                RuleNoteTemplate.render(
+                                    template = template,
+                                    merchant = hit.matchedMerchant,
+                                    amount = hit.amount,
+                                    direction = hit.type,
+                                    category = category,
+                                    mode = hit.noteMode ?: RuleNoteTemplate.MODE_TEMPLATE,
+                                )
+                            } ?: "沿用原文"
                             "命中：金额 ${String.format(java.util.Locale.ROOT, "%.2f", hit.amount)} 元 · " +
-                                "方向 $directionText · 分类 ${hit.category ?: "未指定"}"
+                                "方向 $directionText · 分类 $category\n" +
+                                "商户 ${hit.matchedMerchant ?: "未限制"} · 备注 $note"
                         }
                     }
                 },
             )
             testResult?.let {
-                OilText(it, style = OilTheme.typography.caption, color = OilTheme.colors.accent)
+                OilText(
+                    it,
+                    style = OilTheme.typography.caption,
+                    color = if (testPassed == true) OilTheme.colors.accent else OilTheme.colors.danger,
+                )
             }
 
             error?.let {
@@ -737,6 +884,9 @@ private fun RuleEditorDialog(
                             expense = tokens(expenseText),
                             income = tokens(incomeText),
                             block = tokens(blockText),
+                            merchant = tokens(merchantText),
+                            note = noteText.takeIf { noteMode != NOTE_MODE_RAW },
+                            noteMode = noteMode.takeIf { noteMode != NOTE_MODE_RAW },
                             categories = parseCategories(catsText),
                             direction = direction.ifBlank { null },
                         )
@@ -761,12 +911,16 @@ private fun EditorField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     minLines: Int = 1,
+    supportingText: String? = null,
+    isError: Boolean = false,
 ) {
     OilTextField(
         value = value,
         onValueChange = onValueChange,
         label = label,
         placeholder = placeholder,
+        supportingText = supportingText,
+        isError = isError,
         singleLine = minLines == 1,
         minLines = minLines,
     )
@@ -776,7 +930,7 @@ private fun EditorField(
 private fun ChoiceRow(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     val dimens = LocalDimens.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         options.forEach { pair ->
@@ -786,12 +940,19 @@ private fun ChoiceRow(options: List<Pair<String, String>>, selected: String, onS
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = LedgerDimens.minTouch)
                     .clip(RoundedCornerShape(dimens.radiusSmall))
                     .background(if (active) OilTheme.colors.surfacePressed else OilTheme.colors.surfaceMuted)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = LocalIndication.current,
-                    ) { onSelect(value) }
+                    .border(
+                        1.dp,
+                        if (active) OilTheme.colors.accent else OilTheme.colors.line,
+                        RoundedCornerShape(dimens.radiusSmall),
+                    )
+                    .selectable(
+                        selected = active,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(value) },
+                    )
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -833,21 +994,28 @@ private class RuleFields(
     val expense: List<String>,
     val income: List<String>,
     val block: List<String>,
+    val merchant: List<String>,
+    val note: String?,
+    val noteMode: String?,
     val categories: Map<String, List<String>>,
     val direction: String?,
 )
 
 private fun emptyFields(): RuleFields =
-    RuleFields(emptyList(), emptyList(), emptyList(), emptyList(), emptyMap(), null)
+    RuleFields(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), null, null, emptyMap(), null)
 
 private fun readRuleFields(seed: RuleEntity?): RuleFields {
     if (seed == null) return emptyFields()
     val json = runCatching { JSONObject(seed.patternJson) }.getOrNull() ?: return emptyFields()
+    val note = json.optString("note").trim().takeIf(String::isNotEmpty)
     return RuleFields(
         amount = json.stringList("amount"),
         expense = json.stringList("expense"),
         income = json.stringList("income"),
         block = json.stringList("block"),
+        merchant = json.stringList("merchant"),
+        note = note,
+        noteMode = note?.let { RuleNoteTemplate.normalizeMode(json.optString("noteMode"), it) },
         categories = json.stringMap("cats"),
         direction = json.optString("direction").takeIf { it in setOf("income", "expense", "other") },
     )
@@ -880,6 +1048,9 @@ internal fun buildRulePatternJson(
     expense: List<String>,
     income: List<String>,
     block: List<String>,
+    merchant: List<String>,
+    note: String?,
+    noteMode: String?,
     categories: Map<String, List<String>>,
     direction: String?,
 ): String {
@@ -891,7 +1062,16 @@ internal fun buildRulePatternJson(
     json.put("expense", JSONArray(expense))
     json.put("income", JSONArray(income))
     json.put("block", JSONArray(block))
-    json.put("necessaryFields", JSONArray(RuleSeed.DEFAULT_NECESSARY_FIELDS))
+    val necessaryFields = RuleSeed.DEFAULT_NECESSARY_FIELDS.toMutableList().apply {
+        if (merchant.isNotEmpty()) add("merchant")
+        if (!note.isNullOrBlank()) add("note")
+    }
+    json.put("necessaryFields", JSONArray(necessaryFields))
+    json.put("merchant", JSONArray(merchant))
+    if (!note.isNullOrBlank()) {
+        json.put("note", note)
+        json.put("noteMode", RuleNoteTemplate.normalizeMode(noteMode, note))
+    }
     val cats = JSONObject()
     categories.forEach { entry -> cats.put(entry.key, JSONArray(entry.value)) }
     json.put("cats", cats)
@@ -904,7 +1084,7 @@ internal fun buildRulePatternJson(
  *
  * 正则在保存前逐条过 RuleSafety，把拒绝理由原样回显——否则用户只会看到「保存失败」。
  */
-private fun buildUserRule(
+internal fun buildUserRule(
     seed: RuleEntity?,
     name: String,
     type: String,
@@ -914,6 +1094,9 @@ private fun buildUserRule(
     expense: List<String>,
     income: List<String>,
     block: List<String>,
+    merchant: List<String>,
+    note: String?,
+    noteMode: String?,
     categories: Map<String, List<String>>,
     direction: String?,
 ): Pair<RuleEntity?, String?> {
@@ -928,6 +1111,17 @@ private fun buildUserRule(
     if (direction == null && expense.isEmpty() && income.isEmpty()) {
         return null to "请指定收支方向，或至少填写一个支出词/收入词"
     }
+    val cleanMerchant = merchant.map(String::trim).filter(String::isNotEmpty).distinct()
+    val cleanNote = note?.trim()?.takeIf(String::isNotEmpty)
+    val cleanNoteMode = cleanNote?.let { RuleNoteTemplate.normalizeMode(noteMode, it) }
+    if (noteMode != null && cleanNote == null) return null to "自动备注不能为空"
+    RuleNoteTemplate.validationError(
+        cleanNote.orEmpty(),
+        cleanMerchant.isNotEmpty(),
+        cleanNoteMode.orEmpty(),
+    )
+        ?.takeIf { cleanNote != null }
+        ?.let { return null to it }
     val cleanApp = app.trim().ifBlank { null }
     val id = seed?.id ?: RuleEntity.makeId(type, cleanApp, trimmed)
     return RuleEntity(
@@ -936,7 +1130,19 @@ private fun buildUserRule(
         type = type,
         name = trimmed,
         creator = RuleEntity.CREATOR_USER,
-        patternJson = buildRulePatternJson(type, cleanApp, amount, expense, income, block, categories, direction),
+        patternJson = buildRulePatternJson(
+            type,
+            cleanApp,
+            amount,
+            expense,
+            income,
+            block,
+            cleanMerchant,
+            cleanNote,
+            cleanNoteMode,
+            categories,
+            direction,
+        ),
         enabled = seed?.enabled ?: true,
         autoRecord = autoRecord,
         updatedAt = System.currentTimeMillis(),

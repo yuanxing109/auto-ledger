@@ -180,6 +180,8 @@ object ParsePipeline {
                         channel = bill.channel,
                         subCategory = bill.subCategory,
                         accountTail = bill.accountTail,
+                        noteOrigin = bill.noteOrigin,
+                        dedupeSubject = bill.dedupeSubject,
                     ),
                 )
             }
@@ -202,9 +204,25 @@ object ParsePipeline {
                 CategoryStore.subCategories(mergedCategory).firstOrNull(),
             )
         }
+        val pendingRank = NoteOrigin.rank(pending.noteOrigin)
+        val billRank = NoteOrigin.rank(bill.noteOrigin)
+        val mergedNote = when {
+            pendingRank > billRank -> pending.note
+            billRank > pendingRank -> bill.note
+            pending.note.length > bill.note.length -> pending.note
+            else -> bill.note
+        }
+        val mergedNoteOrigin = when {
+            pendingRank > billRank -> pending.noteOrigin
+            billRank > pendingRank -> bill.noteOrigin
+            pending.note.length > bill.note.length -> pending.noteOrigin
+            else -> bill.noteOrigin
+        }
         return bill.copy(
             category = mergedCategory,
-            note = if (pending.note.length > bill.note.length) pending.note else bill.note,
+            note = mergedNote,
+            noteOrigin = mergedNoteOrigin,
+            dedupeSubject = bill.dedupeSubject ?: pending.dedupeSubject,
             subCategory = mergedSubCategory,
             accountTail = bill.accountTail ?: pending.accountTail,
         )
@@ -289,13 +307,26 @@ object ParsePipeline {
         val category = hit.category?.takeIf { cats.contains(it) }
             ?: if (cats.contains(FALLBACK)) FALLBACK else cats.first()
         val subCategory = inferred.subCategory.takeIf { inferred.category == category }
+        val defaultNote = noteOf(body)
+        val renderedNote = hit.noteTemplate?.let { template ->
+            RuleNoteTemplate.render(
+                template = template,
+                merchant = hit.matchedMerchant,
+                amount = hit.amount,
+                direction = hit.type,
+                category = category,
+                mode = hit.noteMode ?: RuleNoteTemplate.MODE_TEMPLATE,
+            )
+        }
         val millis = raw.postTime.takeIf { it > 0 } ?: System.currentTimeMillis()
         return NotifyBill(
             amount = hit.amount,
             type = hit.type,
             category = category,
             subCategory = subCategory,
-            note = noteOf(body),
+            note = renderedNote ?: defaultNote,
+            noteOrigin = if (renderedNote != null) NoteOrigin.RULE else NoteOrigin.AUTO,
+            dedupeSubject = hit.matchedMerchant ?: defaultNote,
             time = formatTime(millis),
             timeMillis = millis,
             source = NotificationRules.sourceOf(channel),

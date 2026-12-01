@@ -98,6 +98,13 @@ object ParseDedup {
     fun mergeRecords(existing: LedgerEntry, incoming: LedgerEntry): LedgerEntry {
         val sources = mergeSources(existing.source, incoming.source)
         val richer = if (richness(incoming) > richness(existing)) incoming else existing
+        val noteSource = when {
+            incoming.note.isBlank() -> existing
+            existing.note.isBlank() -> incoming
+            NoteOrigin.rank(incoming.noteOrigin) > NoteOrigin.rank(existing.noteOrigin) -> incoming
+            NoteOrigin.rank(existing.noteOrigin) > NoteOrigin.rank(incoming.noteOrigin) -> existing
+            else -> richer
+        }
         val category = when {
             richer.category.isNotBlank() && richer.category != "其他" -> richer.category
             existing.category.isNotBlank() && existing.category != "其他" -> existing.category
@@ -113,6 +120,8 @@ object ParseDedup {
             id = existing.id,
             category = category,
             subCategory = subCategory,
+            note = noteSource.note,
+            noteOrigin = noteSource.noteOrigin,
             source = sources,
             externalId = existing.externalId ?: incoming.externalId,
         )

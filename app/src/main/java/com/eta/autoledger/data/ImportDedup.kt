@@ -199,7 +199,14 @@ object ImportDedup {
 
     /** 合并时保留库里那条的身份（id / 来源 / 时间），只把更完整的描述补进去。 */
     fun mergeInto(existing: LedgerEntry, incoming: LedgerEntry): LedgerEntry {
-        val note = if (incoming.note.length > existing.note.length) incoming.note else existing.note
+        val noteSource = when {
+            incoming.note.isBlank() -> existing
+            existing.note.isBlank() -> incoming
+            NoteOrigin.rank(incoming.noteOrigin) > NoteOrigin.rank(existing.noteOrigin) -> incoming
+            NoteOrigin.rank(existing.noteOrigin) > NoteOrigin.rank(incoming.noteOrigin) -> existing
+            incoming.note.length > existing.note.length -> incoming
+            else -> existing
+        }
         val category = when {
             existing.category.isBlank() || existing.category == "其他" -> incoming.category
             incoming.category.isBlank() || incoming.category == "其他" -> existing.category
@@ -212,7 +219,8 @@ object ImportDedup {
             else -> existing.subCategory
         }
         return existing.copy(
-            note = note,
+            note = noteSource.note,
+            noteOrigin = noteSource.noteOrigin,
             category = category,
             subCategory = subCategory,
             externalId = existing.externalId ?: incoming.externalId,

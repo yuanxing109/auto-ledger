@@ -23,6 +23,7 @@
 | `time` | `time_text` | String | 展示时间 |
 | `timeMillis` | `timestamp` | Long | 排序、统计、配对的真实时间 |
 | `note` | `remark` | String | 商户或备注 |
+| `noteOrigin` | `note_origin` | String | 备注来源，`auto` / `rule` / `manual` |
 | `source` | `source` | String | 通知、短信、手动、导入等来源 |
 | `externalId` | `external_id` | String? | 外部交易号 |
 | `isRecurring` | `is_recurring` | Boolean | 周期模板标记 |
@@ -55,7 +56,7 @@
 
 ## 3. 数据库版本与迁移
 
-当前数据库版本为 `6`，`exportSchema = false`。
+当前数据库版本为 `7`，`exportSchema = false`。
 
 | 版本 | 变更 |
 | --- | --- |
@@ -64,12 +65,14 @@
 | 3 -> 4 | 新建 `seen_key`、`rule` 及索引 |
 | 4 -> 5 | 增加可空 `sub_category` |
 | 5 -> 6 | 增加 `is_transfer`、`transfer_pair_id` 与索引 |
+| 6 -> 7 | 增加 `note_origin` 并按历史来源回填备注优先级 |
 
 迁移 SQL 集中在 `LedgerSchema.kt`，纯 JVM 迁移测试直接执行同一份 DDL。
 
 历史数据策略：
 
 - 子分类迁移后保持 NULL，不从备注自动回填。
+- 备注来源迁移按历史 `source` 回填，通知和短信来源标记为 `auto`，手工、导入、截屏及其他未知来源保守标记为 `manual`。规则模板在后续写入时标记为 `rule`。
 - 转账字段迁移后默认为非转账。
 - 现有账单字段和行数保持不变。
 

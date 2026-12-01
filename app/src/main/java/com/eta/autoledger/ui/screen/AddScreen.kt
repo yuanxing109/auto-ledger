@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.eta.autoledger.data.CategoryStore
 import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.data.LedgerRepository
+import com.eta.autoledger.data.NoteOrigin
 import com.eta.autoledger.data.RecurringExternalIds
 import com.eta.autoledger.data.RecurringRule
 import com.eta.autoledger.screenshot.AiQuickEntry
@@ -331,6 +332,7 @@ fun AddScreen(
                             subCategory = normalizedSubCategory,
                             time = timeTextNow,
                             note = noteSnapshot,
+                            noteOrigin = NoteOrigin.MANUAL,
                             source = RecurringWorker.SOURCE_TEMPLATE,
                             externalId = "tmpl_" + java.util.UUID.randomUUID().toString().take(12),
                             isRecurring = true,
@@ -347,6 +349,7 @@ fun AddScreen(
                             subCategory = normalizedSubCategory,
                             time = timeTextNow,
                             note = noteSnapshot,
+                            noteOrigin = NoteOrigin.MANUAL,
                             source = "手动记账",
                             externalId = RecurringExternalIds.generate(templateId, calendar),
                             isRecurring = false,
@@ -366,6 +369,7 @@ fun AddScreen(
                             subCategory = normalizedSubCategory,
                             time = timeTextNow,
                             note = noteSnapshot,
+                            noteOrigin = NoteOrigin.MANUAL,
                             source = "手动记账",
                         ),
                     )

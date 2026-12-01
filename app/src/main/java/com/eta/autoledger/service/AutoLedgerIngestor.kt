@@ -71,7 +71,7 @@ class AutoLedgerIngestor(context: Context) {
             )
         } ?: return
 
-        val mergeKey = mergeKeyOf(bill)
+        val mergeKey = notificationMergeKeyOf(bill)
         if (sourceType == IngestSourceType.NOTIFICATION && isRecentlyMerged(mergeKey)) return
 
         if (!bill.autoRecord) {
@@ -82,7 +82,11 @@ class AutoLedgerIngestor(context: Context) {
         }
 
         val added = runCatching {
-            LedgerRepository.addAutoParsed(context, listOf(bill.toEntry(0L)))
+            LedgerRepository.addAutoParsed(
+                context = context,
+                entries = listOf(bill.toEntry(0L)),
+                dedupeSubjects = listOf(bill.dedupeSubject),
+            )
         }.getOrElse {
             Log.w(TAG, "自动账单入库失败", it)
             0
@@ -114,9 +118,6 @@ class AutoLedgerIngestor(context: Context) {
             IngestSourceType.SMS -> BillNotifier.notifyAddedSilently(context, bill)
         }
     }
-
-    private fun mergeKeyOf(bill: NotifyBill): String =
-        "${bill.channel}|${bill.type}|${FingerprintCodec.amountFenToken(bill.amount)}|${bill.note.take(12)}"
 
     private fun isSeen(key: String): Boolean = synchronized(seen) { seen.containsKey(key) }
 
@@ -154,3 +155,8 @@ class AutoLedgerIngestor(context: Context) {
         val merged = HashMap<String, Long>()
     }
 }
+
+/** 固定备注不能改变交易身份，短时合并键优先使用独立去重主体。 */
+internal fun notificationMergeKeyOf(bill: NotifyBill): String =
+    "${bill.channel}|${bill.type}|${FingerprintCodec.amountFenToken(bill.amount)}|" +
+        (bill.dedupeSubject ?: bill.note).take(24)

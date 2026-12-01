@@ -12,7 +12,7 @@ import org.json.JSONObject
  */
 object BackupCodec {
 
-    const val VERSION = 3
+    const val VERSION = 4
 
     fun encode(entries: List<LedgerEntry>, exportedAt: Long = System.currentTimeMillis()): ByteArray {
         val bills = JSONArray()
@@ -25,6 +25,7 @@ object BackupCodec {
                     put("time", e.time)
                     put("timeMillis", e.timeMillis)
                     put("note", e.note)
+                    put("noteOrigin", NoteOrigin.normalize(e.noteOrigin))
                     put("source", e.source)
                     if (!e.externalId.isNullOrBlank()) put("externalId", e.externalId)
                     // 周期模板必须随备份走，否则换机后周期记账全丢
@@ -68,6 +69,7 @@ object BackupCodec {
             val amount = o.optDouble("amount", 0.0)
             if (amount <= 0.0) continue
             val type = o.optString("type", "expense").ifBlank { "expense" }
+            val source = o.optString("source", "云恢复").ifBlank { "云恢复" }
             out += LedgerEntry(
                 id = 0L,
                 amount = amount,
@@ -76,7 +78,11 @@ object BackupCodec {
                 time = o.optString("time", ""),
                 timeMillis = o.optLong("timeMillis", 0L),
                 note = o.optString("note", ""),
-                source = o.optString("source", "云恢复").ifBlank { "云恢复" },
+                noteOrigin = o.optString("noteOrigin", "")
+                    .takeIf(String::isNotBlank)
+                    ?.let(NoteOrigin::normalize)
+                    ?: NoteOrigin.fromLegacySource(source),
+                source = source,
                 externalId = o.optString("externalId", "").ifBlank { null },
                 isRecurring = o.optBoolean("isRecurring", false),
                 recurringRule = o.optString("recurringRule", "").ifBlank { null },

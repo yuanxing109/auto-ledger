@@ -9,9 +9,31 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+/** 旧版 `ledger.db.entries` 的一行转换，来源决定升级后的备注优先级。 */
+internal fun legacyLedgerEntry(
+    id: Long,
+    amount: Double,
+    type: String,
+    category: String,
+    time: String,
+    timeMillis: Long,
+    note: String,
+    source: String,
+): LedgerEntry = LedgerEntry(
+    id = id,
+    amount = amount,
+    type = type,
+    category = category,
+    time = time,
+    timeMillis = timeMillis,
+    note = note,
+    source = source,
+    noteOrigin = NoteOrigin.fromLegacySource(source),
+)
+
 @Database(
     entities = [LedgerEntry::class, SeenKeyEntity::class, RuleEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class LedgerDatabase : RoomDatabase() {
@@ -35,7 +57,14 @@ abstract class LedgerDatabase : RoomDatabase() {
                         LedgerDatabase::class.java,
                         "auto_ledger.db",
                     )
-                        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                        .addMigrations(
+                            MIGRATION_1_2,
+                            MIGRATION_2_3,
+                            MIGRATION_3_4,
+                            MIGRATION_4_5,
+                            MIGRATION_5_6,
+                            MIGRATION_6_7,
+                        )
                         .addCallback(SeedCallback)
                         .build()
                     if (isNew) migrateLegacy(context, db)
@@ -114,6 +143,13 @@ abstract class LedgerDatabase : RoomDatabase() {
             }
         }
 
+        /** v6 → v7：历史备注按原文来源处理，避免升级后提高其合并优先级。 */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                LedgerSchema.V7_ADD_NOTE_ORIGIN.forEach(db::execSQL)
+            }
+        }
+
         /**
          * 内置规则播种。
          *
@@ -173,8 +209,9 @@ abstract class LedgerDatabase : RoomDatabase() {
                     buildList {
                         db.rawQuery("SELECT id,amount,type,category,time_text,time_millis,note,source FROM entries", null).use { c ->
                             while (c.moveToNext()) {
+                                val source = c.getString(7)
                                 add(
-                                    LedgerEntry(
+                                    legacyLedgerEntry(
                                         id = c.getLong(0),
                                         amount = c.getDouble(1),
                                         type = c.getString(2),
@@ -182,7 +219,7 @@ abstract class LedgerDatabase : RoomDatabase() {
                                         time = c.getString(4),
                                         timeMillis = c.getLong(5),
                                         note = c.getString(6),
-                                        source = c.getString(7),
+                                        source = source,
                                     ),
                                 )
                             }

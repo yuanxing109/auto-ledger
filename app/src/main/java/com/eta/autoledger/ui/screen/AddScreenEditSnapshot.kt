@@ -1,6 +1,7 @@
 package com.eta.autoledger.ui.screen
 
 import com.eta.autoledger.data.LedgerEntry
+import com.eta.autoledger.data.NoteOrigin
 
 /**
  * 编辑保存用的不可变表单快照。
@@ -27,5 +28,6 @@ internal data class EditFormSnapshot(
         time = time,
         timeMillis = timeMillis,
         note = note,
+        noteOrigin = if (note != original.note) NoteOrigin.MANUAL else original.noteOrigin,
     )
 }

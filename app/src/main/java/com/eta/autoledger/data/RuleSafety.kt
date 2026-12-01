@@ -33,7 +33,7 @@ object RuleSafety {
     /** 单字符或短字符集的重复内嵌重复，如 `[\s\S]*` 后面又跟 `.*`，配合组重复会炸。 */
     private val DOT_STAR_IN_GROUP = Regex("""\([^()]*\.\*[^()]*\)\s*[*+]""")
 
-    private val REPEAT_BOUND = Regex("""\{\s*(\d+)\s*(?:,\s*\d*)?}""")
+    private val REPEAT_BOUND = Regex("""\{\s*(\d+)\s*(?:,\s*\d*)?\}""")
 
     /**
      * 检查一条正则是否可以安全编译执行。

@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.notification.IslandNotifier
+import com.eta.autoledger.notification.XiaomiHyperIslandNotifier
 import com.eta.autoledger.ui.components.OilStatusTone
 
 @Composable
@@ -229,6 +230,25 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
                     onClick = {
                         if (!SystemAccess.openPromotedNotificationSettings(context)) {
                             scope.launch { snackbar.showLong("当前系统没有可直达的实况提醒设置页") }
+                        }
+                    },
+                )
+            }
+            if (IslandNotifier.vendor() == IslandNotifier.Vendor.XIAOMI) {
+                OilSettingsDivider()
+                val focusReady = remember(beat) { XiaomiHyperIslandNotifier.hasFocusPermission(context) }
+                OilStatusSettingsRow(
+                    title = "小米超级岛原生模板",
+                    status = if (focusReady) "可用" else "未授权",
+                    tone = if (focusReady) OilStatusTone.Positive else OilStatusTone.Warning,
+                    summary = if (focusReady) {
+                        "账单会使用原生支付卡模板"
+                    } else {
+                        "暂时使用标准实况通知"
+                    },
+                    onClick = {
+                        if (!SystemAccess.openPromotedNotificationSettings(context)) {
+                            scope.launch { snackbar.showLong("当前系统没有可直达的超级岛设置页") }
                         }
                     },
                 )

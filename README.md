@@ -2,7 +2,7 @@
 
 AutoLedger 是一个面向 Android 的本地优先记账应用。它通过通知监听、短信、截屏和 AI 识图减少手工录入，并将账目保存在本机 Room 数据库中。
 
-当前发布版本为 **v1.3.4**。应用不要求注册账号，也不提供自有云端服务。网络访问仅发生在用户主动配置 AI 模型或 WebDAV 备份，以及在关于页手动检查更新时。
+当前发布版本为 **v1.3.5**。应用不要求注册账号，也不提供自有云端服务。网络访问仅发生在用户主动配置 AI 模型或 WebDAV 备份，以及在关于页手动检查更新时。
 
 ## 功能概览
 
@@ -12,7 +12,7 @@ AutoLedger 是一个面向 Android 的本地优先记账应用。它通过通知
 - **分类引擎**：锁定一级分类，用户维护二级分类，商户与关键词规则负责自动推断。
 - **报表**：周报、月报、年报，趋势、柱状图、分类占比和分类明细。
 - **数据能力**：CSV/XLSX 导入导出、WebDAV 备份恢复、游标分页和组合筛选。
-- **系统集成**：桌面小部件、快捷设置磁贴、定时提醒、周期记账和权限体检。
+- **系统集成**：桌面小部件、快捷设置磁贴、定时提醒、周期记账、权限体检，以及小米 HyperOS 原生超级岛模板并自动回退标准实况通知。
 - **可选自愈**：用户通过 ADB 或 Shizuku 授予 `WRITE_SECURE_SETTINGS` 后，应用可尝试恢复被 ROM 关闭的通知使用权与无障碍服务。
 
 ## 技术栈
@@ -74,9 +74,9 @@ CI 还会依次构建 debug 与 release APK。详细说明见 [测试与发布](
 
 默认版本定义在 `app/build.gradle.kts`：
 
-- `defaultVersionName = "1.3.4"`
-- `defaultVersionCode = 1304`
-- CI 推送 `main` 时使用 `1304 + GITHUB_RUN_NUMBER` 作为构建号。
+- `defaultVersionName = "1.3.5"`
+- `defaultVersionCode = 1305`
+- CI 推送 `main` 时使用 `1305 + GITHUB_RUN_NUMBER` 作为构建号。
 - 推送 `v*` Tag 时使用 Tag 中的版本名。
 - GitHub Actions 将 APK 直接发布到 GitHub Releases。
 - CI 使用 `AUTO_LEDGER_KEYSTORE_BASE64`、`AUTO_LEDGER_STORE_PASSWORD`、`AUTO_LEDGER_KEY_PASSWORD`、`AUTO_LEDGER_KEY_ALIAS` 和 `AUTO_LEDGER_SIGNING_CERT_SHA256` 固定签名身份，并校验 Debug / Release 证书一致。

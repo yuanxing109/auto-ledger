@@ -6,8 +6,8 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-val defaultVersionCode = 1304
-val defaultVersionName = "1.3.4"
+val defaultVersionCode = 1305
+val defaultVersionName = "1.3.5"
 val autoLedgerVersionCode = providers.gradleProperty("autoLedgerVersionCode")
     .orElse(providers.environmentVariable("AUTO_LEDGER_VERSION_CODE"))
     .map { value -> value.toIntOrNull() ?: error("autoLedgerVersionCode 必须是整数") }
@@ -119,6 +119,8 @@ dependencies {
     implementation("androidx.room:room-runtime:2.8.5")
     implementation("androidx.room:room-ktx:2.8.5")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
+    // 小米 HyperOS 超级岛原生模板。仅作为小米设备上的增强出口，失败时回退标准通知。
+    implementation("io.github.d4viddf:hyperisland_kit:0.4.5")
     // WebDAV 的 MKCOL / PROPFIND 是自定义 HTTP 方法，Android HttpURLConnection 会拒绝。
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 敏感凭据（AI Key / WebDAV 密码）加密落盘。见 SecurePrefs.kt

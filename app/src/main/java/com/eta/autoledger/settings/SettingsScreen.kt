@@ -573,6 +573,8 @@ private fun AboutPage() {
         }
         OilSettingsGroup {
             OilInfoRow(title = "开源许可", value = "Oil UI · Compose · Room · Vico")
+            OilSettingsDivider()
+            OilInfoRow(title = "小米超级岛适配", value = "HyperIsland ToolKit · Apache 2.0")
         }
         OilSettingsGroup {
             OilInfoRow("账目与预算", "仅保存在本机数据库")

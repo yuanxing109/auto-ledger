@@ -187,34 +187,36 @@ object BillFlowCoordinator {
         bill: NotifyBill,
         entryId: Long,
     ): Notification {
-        val amountText = "¥" + String.format(Locale.CHINA, "%,.2f", bill.amount)
-        val label = bill.subCategory?.let { bill.category + "·" + it } ?: bill.category
-        val title = "待确认 $amountText"
-        val text = "$label · ${bill.note}"
+        val summary = XiaomiHyperIslandNotifier.summarizeBill(bill)
+        val title = summary.title
+        val text = listOfNotNull(summary.primary, summary.secondary, summary.time).joinToString(" · ")
+        val confirm = billFlowPending(context, notifyId, BillFlowReceiver.ACTION_CONFIRM, entryId)
+        val nativeIsland = XiaomiHyperIslandNotifier.pendingPayload(context, bill, confirm)
         val builder = Notification.Builder(context, BillNotifier.CHANNEL_AUTO)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_ledger)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
-            .setContentIntent(openAppIntent(context, notifyId))
+            // 点击正文进入编辑页，因此超级岛和普通通知都可以只保留一个确认动作。
+            .setContentIntent(editPending(context, notifyId, entryId))
             // Live Update 硬性条件：必须 ongoing（FLAG_ONGOING_EVENT），
             // 否则系统会直接剥夺实况提升资格。待确认阶段由用户或超时结束。
             .setOngoing(true)
             .setDeleteIntent(
                 billFlowPending(context, notifyId, BillFlowReceiver.ACTION_DISMISS, entryId),
             )
+        nativeIsland?.let { builder.addExtras(it.resources) }
         builder.addAction(
             Notification.Action.Builder(
                 null,
-                "确认",
-                billFlowPending(context, notifyId, BillFlowReceiver.ACTION_CONFIRM, entryId),
+                "确认入账",
+                confirm,
             ).build(),
         )
-        builder.addAction(
-            Notification.Action.Builder(null, "编辑", editPending(context, notifyId, entryId)).build(),
-        )
-        IslandNotifier.applyLiveUpdateCompat(context, builder, title, "待确认")
-        return builder.build()
+        IslandNotifier.applyLiveUpdateCompat(context, builder, title, summary.compact)
+        val notification = builder.build()
+        nativeIsland?.let { notification.extras.putString("miui.focus.param", it.jsonParam) }
+        return notification
     }
 
     private fun resultNotification(context: Context, notifyId: Int, entry: LedgerEntry): Notification {
@@ -233,7 +235,7 @@ object BillFlowCoordinator {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = Notification.Builder(context, BillNotifier.CHANNEL_AUTO)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_ledger)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))

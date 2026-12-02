@@ -60,7 +60,7 @@ AutoLedger 使用自有的 Oil UI。界面以“数字化账本”为核心，�
 
 ## 5. 字体
 
-`OilTypography` 使用内置 MiSans Regular 与 Semibold，定义固定文字角色：
+`OilTypography` 使用 Android 系统默认字体，跟随用户设备厂商提供的字体，定义固定文字角色：
 
 | 场景 | Token |
 | --- | --- |
@@ -73,7 +73,7 @@ AutoLedger 使用自有的 Oil UI。界面以“数字化账本”为核心，�
 | 辅助说明 | `caption` |
 | 标签 | `label` |
 
-金额、百分比、日期和图表刻度使用 MiSans 的 tabular figures（`tnum`）。不要在本文件外写一次性 `fontSize`。MiSans 使用许可文件随 APK 放在 `assets/licenses/MiSans-LICENSE.pdf`。
+金额、百分比、日期和图表刻度优先使用系统字体的 tabular figures（`tnum`）。不要在本文件外写一次性 `fontSize`，也不要内置会覆盖用户系统字体的字体资产。
 
 ## 6. 尺寸与形状
 

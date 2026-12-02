@@ -1,6 +1,5 @@
 package com.eta.autoledger.ui.theme
 
-import androidx.compose.ui.text.font.Font
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
@@ -11,12 +10,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.eta.autoledger.R
 
-private val OilSans = FontFamily(
-    Font(R.font.misans_regular, weight = FontWeight.Normal),
-    Font(R.font.misans_semibold, weight = FontWeight.SemiBold),
-)
+private val SystemFont = FontFamily.Default
 
 /** Oil UI 的完整语义色板。色值只允许在本文件中定义。 */
 @Immutable
@@ -180,71 +175,71 @@ data class OilDimens(
 @Immutable
 data class OilTypography(
     val heroAmount: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.Bold,
         fontSize = 28.sp,
         lineHeight = 33.sp,
         fontFeatureSettings = "tnum",
     ),
     val amount: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.Bold,
         fontSize = 21.sp,
         lineHeight = 26.sp,
         fontFeatureSettings = "tnum",
     ),
     val pageTitle: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 25.sp,
     ),
     val sectionTitle: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 21.sp,
     ),
     val body: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     val bodyStrong: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     val caption: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 17.sp,
     ),
     val label: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
     ),
     val metric: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 13.sp,
         lineHeight = 19.sp,
         fontFeatureSettings = "tnum",
     ),
     val chartLabel: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 15.sp,
         fontFeatureSettings = "tnum",
     ),
     val listAmount: TextStyle = TextStyle(
-        fontFamily = OilSans,
+        fontFamily = SystemFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 17.sp,
         lineHeight = 22.sp,

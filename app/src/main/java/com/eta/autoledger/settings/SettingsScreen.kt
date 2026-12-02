@@ -572,7 +572,7 @@ private fun AboutPage() {
             )
         }
         OilSettingsGroup {
-            OilInfoRow(title = "开源许可", value = "Oil UI · Compose · Room · Vico · MiSans")
+            OilInfoRow(title = "开源许可", value = "Oil UI · Compose · Room · Vico")
         }
         OilSettingsGroup {
             OilInfoRow("账目与预算", "仅保存在本机数据库")

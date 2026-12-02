@@ -32,24 +32,26 @@ class WebDavClientTest {
     }
 
     @Test
-    fun testConnectionUsesMkcolPutAndDelete() {
-        server.enqueue(MockResponse().setResponseCode(301))
-        server.enqueue(MockResponse().setResponseCode(405))
+    fun testConnectionUsesPropfindMkcolPutAndDelete() {
+        server.enqueue(MockResponse().setResponseCode(207))
+        server.enqueue(MockResponse().setResponseCode(207))
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(MockResponse().setResponseCode(201))
         server.enqueue(MockResponse().setResponseCode(201))
         server.enqueue(MockResponse().setResponseCode(204))
 
         assertEquals("连接正常", WebDavClient.test(target("/dav/already-exists/backup")))
 
-        val requests = List(5) { requireNotNull(server.takeRequest(1, TimeUnit.SECONDS)) }
+        val requests = List(6) { requireNotNull(server.takeRequest(1, TimeUnit.SECONDS)) }
         assertEquals(
-            listOf("MKCOL", "MKCOL", "MKCOL", "PUT", "DELETE"),
+            listOf("PROPFIND", "PROPFIND", "PROPFIND", "MKCOL", "PUT", "DELETE"),
             requests.map { it.method },
         )
         assertEquals(
             listOf(
                 "/dav",
                 "/dav/already-exists",
+                "/dav/already-exists/backup",
                 "/dav/already-exists/backup",
                 "/dav/already-exists/backup/.autoledger_probe",
                 "/dav/already-exists/backup/.autoledger_probe",
@@ -59,7 +61,32 @@ class WebDavClientTest {
         requests.forEach { request ->
             assertEquals(authorization, request.getHeader("Authorization"))
         }
-        assertEquals("ok", requests[3].body.readUtf8())
+        assertEquals("ok", requests[4].body.readUtf8())
+    }
+
+    @Test
+    fun existingRootIsNotRecreated() {
+        server.enqueue(MockResponse().setResponseCode(207))
+
+        WebDavClient.ensureDir(target("/dav"))
+
+        val request = server.takeRequest()
+        assertEquals("PROPFIND", request.method)
+        assertEquals("0", request.getHeader("Depth"))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun forbiddenExistingRootDoesNotFallThroughToMkcol() {
+        server.enqueue(MockResponse().setResponseCode(403))
+
+        val error = assertThrows(IOException::class.java) {
+            WebDavClient.ensureDir(target("/dav"))
+        }
+
+        assertTrue(error.message.orEmpty().contains("访问目录失败"))
+        assertTrue(error.message.orEmpty().contains("HTTP 403"))
+        assertEquals(1, server.requestCount)
     }
 
     @Test
@@ -97,6 +124,7 @@ class WebDavClientTest {
 
     @Test
     fun ensureDirReportsUnexpectedMkcolStatus() {
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(MockResponse().setResponseCode(409))
 
         val error = assertThrows(IOException::class.java) {

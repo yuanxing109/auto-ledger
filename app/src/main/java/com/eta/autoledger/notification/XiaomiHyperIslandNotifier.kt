@@ -30,6 +30,7 @@ object XiaomiHyperIslandNotifier {
     private const val BUSINESS_PENDING = "auto_ledger_pending"
     private const val PIC_APP = "auto_ledger_icon"
     private const val ACTION_CONFIRM = "confirm"
+    private const val ACTION_PRIMARY = "primary"
 
     data class Payload(
         val resources: Bundle,
@@ -112,6 +113,76 @@ object XiaomiHyperIslandNotifier {
             )
         }.onFailure {
             Log.w(TAG, "小米超级岛模板构建失败，回退标准通知", it)
+        }.getOrNull()
+    }
+
+    fun summaryPayload(
+        context: Context,
+        title: String,
+        text: String,
+        critical: String,
+        actionTitle: String,
+        actionIntent: PendingIntent,
+        actionIntentType: Int,
+    ): Payload? {
+        if (!isAvailable(context)) return null
+        return runCatching {
+            val parts = text.split('：', limit = 2)
+            val headline = parts.first().trim()
+            val detail = parts.getOrNull(1)?.trim()
+            val island = HyperIslandNotification.Builder(
+                context,
+                "auto_ledger_summary",
+                critical.ifBlank { title },
+            )
+                .setLogEnabled(false)
+                .setBaseInfo(
+                    type = 1,
+                    title = title,
+                    content = headline,
+                    subContent = detail,
+                    specialTitle = critical.takeIf { it.isNotBlank() },
+                    pictureKey = PIC_APP,
+                    actionKeys = listOf(ACTION_PRIMARY),
+                )
+                .addPicture(HyperPicture(PIC_APP, context, R.drawable.ic_stat_ledger))
+                .addAction(
+                    HyperAction(
+                        key = ACTION_PRIMARY,
+                        title = actionTitle,
+                        pendingIntent = actionIntent,
+                        actionIntentType = actionIntentType,
+                    ),
+                )
+                .setSmallIsland(PIC_APP)
+                .setBigIslandInfo(
+                    left = ImageTextInfoLeft(
+                        type = 1,
+                        picInfo = PicInfo(type = 1, pic = PIC_APP),
+                        textInfo = TextInfo(title = headline, content = critical),
+                    ),
+                    right = ImageTextInfoRight(
+                        type = 2,
+                        textInfo = TextInfo(title = detail ?: title, content = null),
+                    ),
+                )
+                .setIslandConfig(
+                    priority = 1,
+                    timeout = 600_000,
+                    dismissible = true,
+                    expandedTimeMs = 5_000,
+                    needCloseAnimation = true,
+                )
+                .setEnableFloat(false)
+                .setIslandFirstFloat(false)
+                .setShowNotification(true)
+
+            Payload(
+                resources = island.buildResourceBundle(),
+                jsonParam = island.buildJsonParam(),
+            )
+        }.onFailure {
+            Log.w(TAG, "小米超级岛汇总模板构建失败，回退标准通知", it)
         }.getOrNull()
     }
 

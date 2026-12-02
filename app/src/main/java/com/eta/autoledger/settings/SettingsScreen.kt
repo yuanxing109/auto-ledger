@@ -1629,7 +1629,7 @@ private fun BackupPage(prefs: AppPrefs) {
                         selected = prefs.davUrl.startsWith("https://dav.jianguoyun.com"),
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            prefs.davUrl = "https://dav.jianguoyun.com/dav/"
+                            prefs.davUrl = "https://dav.jianguoyun.com/dav/auto-ledger"
                             scope.launch { snackbar.show("已填入坚果云地址，账号填邮箱、密码填应用密码") }
                         },
                     )

@@ -13,6 +13,11 @@ import kotlinx.coroutines.launch
 import java.util.Calendar
 
 class ReminderReceiver : BroadcastReceiver() {
+    private data class Summary(
+        val text: String,
+        val critical: String,
+    )
+
     override fun onReceive(context: Context, intent: Intent) {
         val kind = intent.getStringExtra(EXTRA_KIND) ?: EXTRA_KIND_DAILY
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "记账提醒"
@@ -20,8 +25,8 @@ class ReminderReceiver : BroadcastReceiver() {
         val pending = goAsync()
         scope.launch {
             try {
-                val text = buildSummary(context, kind)
-                post(context, title, text)
+                val summary = buildSummary(context, kind)
+                post(context, title, summary)
                 // 一次性精确闹钟不会自行重复：触发后立刻重排下一次，否则只响这一次
                 ReminderScheduler.rescheduleForKind(context, kind)
             } finally {
@@ -30,7 +35,7 @@ class ReminderReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun post(context: Context, title: String, text: String) {
+    private fun post(context: Context, title: String, summary: Summary) {
         val prefs = AppPrefs.get(context)
         // 走统一出口：能在支持的机型上以超级岛/实况窗展示，否则自动降级普通高优通知
         IslandNotifier.deliver(
@@ -38,8 +43,8 @@ class ReminderReceiver : BroadcastReceiver() {
             IslandNotifier.Spec(
                 id = 2000,
                 title = title,
-                text = text,
-                critical = text.lineSequence().firstOrNull().orEmpty().take(24),
+                text = summary.text,
+                critical = summary.critical,
                 channelId = CHANNEL,
                 channelName = "记账提醒",
                 // 走 Android 16 实况窗时需常驻才能留在超级岛；否则普通一次性通知。
@@ -49,7 +54,7 @@ class ReminderReceiver : BroadcastReceiver() {
         )
     }
 
-    private suspend fun buildSummary(context: Context, kind: String): String {
+    private suspend fun buildSummary(context: Context, kind: String): Summary {
         val now = Calendar.getInstance()
         val start = when (kind) {
             EXTRA_KIND_WEEKLY -> (now.clone() as Calendar).apply {
@@ -69,14 +74,20 @@ class ReminderReceiver : BroadcastReceiver() {
 
         val totals = LedgerRepository.rangeTotals(context, start.timeInMillis, end.timeInMillis)
         if (totals.expense == 0.0 && totals.income == 0.0) {
-            return "还没有账目，打开记一笔记录今天的收支吧。"
+            val text = "还没有账目，打开记一笔记录今天的收支吧。"
+            return Summary(text = text, critical = "无账目")
         }
         val prefix = when (kind) {
             EXTRA_KIND_WEEKLY -> "本周"
             EXTRA_KIND_MONTHLY -> "本月"
             else -> "今天"
         }
-        return "${prefix}共 ${totals.count} 笔：支出 ¥ %,.2f · 收入 ¥ %,.2f".format(totals.expense, totals.income)
+        val headline = "${prefix}共 ${totals.count} 笔"
+        val detail = "支出 ¥ %,.2f · 收入 ¥ %,.2f".format(totals.expense, totals.income)
+        return Summary(
+            text = "$headline：$detail",
+            critical = "$prefix${totals.count}笔",
+        )
     }
 
     companion object {

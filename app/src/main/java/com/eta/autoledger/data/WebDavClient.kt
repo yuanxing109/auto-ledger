@@ -56,15 +56,30 @@ object WebDavClient {
         return "连接正常"
     }
 
-    /** 目录不存在就 MKCOL；405（已存在）/301 都当成功。 */
+    /**
+     * 逐级确认目录。先 PROPFIND 判断是否存在，只有 404 才创建。
+     * 坚果云等服务的账号根目录通常允许访问但不允许 MKCOL，直接创建会返回 403。
+     */
     fun ensureDir(target: Target) {
         for (prefix in directoryPrefixes(target.normalized)) {
+            val probe = propfindStatus(target, prefix)
+            if (probe in 200..299 || probe == 301 || probe == 302) continue
+            if (probe != 404) {
+                throw IOException("访问目录失败：$prefix，HTTP $probe")
+            }
             val code = request(target, "MKCOL", prefix, null)
-            // 201 新建成功；405 已存在；409 父目录缺失
+            // 201 新建成功；405/301 表示并发或服务器已完成创建。
             if (code !in 200..299 && code != 405 && code != 301) {
                 throw IOException("创建目录失败：$prefix，HTTP $code")
             }
         }
+    }
+
+    private fun propfindStatus(target: Target, url: String): Int {
+        val request = newRequest(target, "PROPFIND", url, propfindBody)
+            .header("Depth", "0")
+            .build()
+        return client.newCall(request).execute().use { it.code }
     }
 
     internal fun directoryPrefixes(dir: String): List<String> {

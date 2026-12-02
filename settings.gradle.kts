@@ -22,6 +22,13 @@ dependencyResolutionManagement {
             maven("https://repo.huaweicloud.com/repository/maven")
         }
         google()
+        maven("https://maven.aliyun.com/repository/central") {
+            content {
+                includeGroup("io.github.d4viddf")
+                includeGroup("org.jetbrains.kotlin")
+                includeGroup("org.jetbrains.kotlinx")
+            }
+        }
         mavenCentral()
     }
 }

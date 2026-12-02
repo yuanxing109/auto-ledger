@@ -145,9 +145,35 @@ object IslandNotifier {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val dismiss = if (spec.ongoing) {
+            PendingIntent.getBroadcast(
+                context,
+                spec.id + 100_000,
+                Intent(context, IslandDismissReceiver::class.java).apply {
+                    action = IslandDismissReceiver.ACTION_DISMISS
+                    putExtra(IslandDismissReceiver.EXTRA_ID, spec.id)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } else {
+            null
+        }
+        val nativeIsland = if (spec.enableVendorIsland && prefs.liveAlertsEnabled) {
+            XiaomiHyperIslandNotifier.summaryPayload(
+                context = context,
+                title = spec.title,
+                text = spec.text,
+                critical = spec.critical,
+                actionTitle = if (dismiss == null) "打开记账" else "知道了",
+                actionIntent = dismiss ?: content,
+                actionIntentType = if (dismiss == null) 1 else 2,
+            )
+        } else {
+            null
+        }
 
         val builder = Notification.Builder(context, spec.channelId)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_ledger)
             .setContentTitle(spec.title)
             .setContentText(spec.text)
             .setStyle(Notification.BigTextStyle().bigText(spec.text))
@@ -156,6 +182,7 @@ object IslandNotifier {
             .setOngoing(spec.ongoing)
             .setCategory(spec.category)
             .setShowWhen(true)
+        nativeIsland?.let { builder.addExtras(it.resources) }
 
         // ① 通用 Android 16 实况通知（最稳，国产新系统普遍已适配）
         if (spec.enableVendorIsland && prefs.liveAlertsEnabled && supportsLiveUpdates()) {
@@ -168,25 +195,17 @@ object IslandNotifier {
         }
 
         // 常驻实况通知必须 ongoing，否则 HyperOS 上只会一闪而过；给一个「知道了」用于手动清除
-        if (spec.ongoing) {
-            val dismiss = PendingIntent.getBroadcast(
-                context,
-                spec.id + 100_000,
-                Intent(context, IslandDismissReceiver::class.java).apply {
-                    action = IslandDismissReceiver.ACTION_DISMISS
-                    putExtra(IslandDismissReceiver.EXTRA_ID, spec.id)
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+        if (dismiss != null) {
             builder.addAction(
                 Notification.Action.Builder(
-                    Icon.createWithResource(context, R.drawable.ic_launcher_foreground),
+                    Icon.createWithResource(context, R.drawable.ic_stat_ledger),
                     "知道了",
                     dismiss,
                 ).build(),
             )
         }
         val notification = builder.build()
+        nativeIsland?.let { notification.extras.putString("miui.focus.param", it.jsonParam) }
         // 请求提升为「推广常驻」；未获授权时系统会忽略，不影响普通展示
         if (isPromotedOngoingSupported() && spec.enableVendorIsland && prefs.liveAlertsEnabled) {
             runCatching { notification.flags = notification.flags or Notification.FLAG_PROMOTED_ONGOING }
@@ -311,7 +330,7 @@ object IslandNotifier {
 
     private fun plain(context: Context, spec: Spec, content: PendingIntent): Notification =
         Notification.Builder(context, spec.channelId)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_ledger)
             .setContentTitle(spec.title)
             .setContentText(spec.text)
             .setStyle(Notification.BigTextStyle().bigText(spec.text))

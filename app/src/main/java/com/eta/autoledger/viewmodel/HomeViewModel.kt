@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
@@ -58,11 +57,22 @@ data class BillsUiState(
 @OptIn(FlowPreview::class)
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
+    companion object {
+        /** 每页条数。 */
+        const val PAGE_SIZE = 20
+
+        /**
+         * 触底预加载阈值:列表距底部还剩这么多 item 时就开始加载下一页。
+         * 提前约一页,让快速滑动到真正见底之前,下一页数据已经在路上或已就位。
+         */
+        const val PREFETCH_ITEMS = PAGE_SIZE
+    }
+
     @SuppressLint("StaticFieldLeak") // applicationContext 不持有 Activity/View 生命周期
     private val context = application.applicationContext
 
     /** 每页固定 20 条。旧实现是 LIMIT = pageSize * pages + OFFSET 0，第 10 页要扫 500 行只显示最后 20 行。 */
-    private val pageSize = 20
+    private val pageSize = PAGE_SIZE
 
     /** 首屏（第 0 页）走 Flow，数据变化时自动刷新。 */
     private val firstPage = LedgerRepository.observePaging(context, pageSize, 0)
@@ -165,9 +175,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 resetPagedGroups()
             }
         }
-        // 触底加载防抖：300ms 内只处理最后一次请求
+        // 触底立即加载，不做 debounce：本地 SQLite 分页查询是毫秒级，
+        // 300ms 防抖只会把加载推迟到滑动停下之后，反而造成「滑到底要等」的空窗。
+        // 并发安全由 loadingMore 布尔串行化保证；加载期间多余信号由
+        // extraBufferCapacity 缓存，加载完若还不够，滚动监听会再次触发，不丢加载机会。
         viewModelScope.launch {
-            loadMoreRequests.debounce(300).collect {
+            loadMoreRequests.collect {
                 if (!loadingMore && billsState.value.hasMore) {
                     loadingMore = true
                     try {

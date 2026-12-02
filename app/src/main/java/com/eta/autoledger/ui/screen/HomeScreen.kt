@@ -199,12 +199,16 @@ private fun HomeLedgerList(
     LaunchedEffect(listState, hasMore) {
         snapshotFlow {
             val info = listState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()
-            Triple(last?.index ?: -1, info.totalItemsCount, last?.contentType == "entry")
+            // 取最后一个可见的账目条目(而不是列表最后一项):
+            // 快速滑动时最后一项可能正好是日期 header,按它判断会漏触发。
+            val lastEntry = info.visibleItemsInfo.lastOrNull { it.contentType == "entry" }
+            Triple(lastEntry?.index ?: -1, info.totalItemsCount, lastEntry != null)
         }
             .distinctUntilChanged()
             .collect { (lastIndex, total, lastIsEntry) ->
-                if (hasMore && lastIsEntry && lastIndex >= total - 3) {
+                // 提前约一页开始加载(预加载):等只剩 3 条才触发的话,
+                // 快速滑动时数据还没回来列表就已经见底,会出现「滑不动、等加载」的空窗。
+                if (hasMore && lastIsEntry && lastIndex >= total - HomeViewModel.PREFETCH_ITEMS) {
                     loadMoreAction()
                 }
             }

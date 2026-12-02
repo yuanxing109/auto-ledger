@@ -189,7 +189,13 @@ object BillFlowCoordinator {
     ): Notification {
         val summary = XiaomiHyperIslandNotifier.summarizeBill(bill)
         val title = summary.title
-        val text = listOfNotNull(summary.primary, summary.secondary, summary.time).joinToString(" · ")
+        val text = listOfNotNull(
+            summary.direction,
+            summary.category,
+            summary.merchant,
+            summary.account,
+            summary.time,
+        ).joinToString(" · ")
         val confirm = billFlowPending(context, notifyId, BillFlowReceiver.ACTION_CONFIRM, entryId)
         val nativeIsland = XiaomiHyperIslandNotifier.pendingPayload(context, bill, confirm)
         val builder = Notification.Builder(context, BillNotifier.CHANNEL_AUTO)
@@ -221,9 +227,16 @@ object BillFlowCoordinator {
 
     private fun resultNotification(context: Context, notifyId: Int, entry: LedgerEntry): Notification {
         val amountText = "¥" + String.format(Locale.CHINA, "%,.2f", entry.amount)
-        val label = entry.subCategory?.let { entry.category + "·" + it } ?: entry.category
+        val direction = when (entry.type) {
+            "income" -> "收入"
+            "expense" -> "支出"
+            else -> "其他"
+        }
+        val label = entry.subCategory?.takeIf { it.isNotBlank() }
+            ?.let { entry.category + "-" + it }
+            ?: entry.category
         val title = "已记账 $amountText"
-        val text = "$label · ${entry.note}"
+        val text = "$direction · $label · ${entry.note}"
         val undo = PendingIntent.getBroadcast(
             context,
             notifyId,

@@ -39,8 +39,10 @@ object XiaomiHyperIslandNotifier {
 
     internal data class BillSummary(
         val title: String,
-        val primary: String,
-        val secondary: String?,
+        val direction: String,
+        val category: String,
+        val merchant: String,
+        val account: String?,
         val time: String?,
         val compact: String,
     )
@@ -66,8 +68,9 @@ object XiaomiHyperIslandNotifier {
                 .setBaseInfo(
                     type = 2,
                     title = summary.title,
-                    content = summary.primary,
-                    subTitle = summary.secondary,
+                    content = "${summary.direction} · ${summary.category}",
+                    subTitle = summary.merchant,
+                    subContent = summary.account,
                     extraTitle = summary.time,
                     pictureKey = PIC_APP,
                     actionKeys = listOf(ACTION_CONFIRM),
@@ -86,12 +89,12 @@ object XiaomiHyperIslandNotifier {
                     left = ImageTextInfoLeft(
                         type = 1,
                         picInfo = PicInfo(type = 1, pic = PIC_APP),
-                        textInfo = TextInfo(title = amountText, content = "待确认"),
+                        textInfo = TextInfo(title = amountText, content = summary.direction),
                     ),
                     right = ImageTextInfoRight(
                         type = 2,
                         textInfo = TextInfo(
-                            title = summary.primary,
+                            title = summary.category,
                             content = summary.time ?: "自动记账",
                         ),
                     ),
@@ -190,6 +193,15 @@ object XiaomiHyperIslandNotifier {
         val amountText = "¥" + String.format(Locale.CHINA, "%,.2f", bill.amount)
         val bank = bankName(bill.note) ?: bill.source.takeIf { it.isNotBlank() }
         val action = paymentAction(bill.note, bill.type)
+        val direction = when (bill.type) {
+            "income" -> "收入"
+            "expense" -> "支出"
+            else -> "其他"
+        }
+        val category = bill.subCategory
+            ?.takeIf { it.isNotBlank() }
+            ?.let { "${bill.category}-$it" }
+            ?: bill.category
         val time = Regex("(?:^|\\s)(\\d{1,2}:\\d{2})(?:$|\\s)")
             .find(bill.time)
             ?.groupValues
@@ -198,14 +210,16 @@ object XiaomiHyperIslandNotifier {
             .find(bill.note)
             ?.groupValues
             ?.get(1)
-        val primary = listOfNotNull(bank, action).joinToString(" · ").ifBlank { bill.category }
-        val secondary = tail?.let { "尾号 $it" }
+        val merchant = listOfNotNull(bank, action).joinToString(" · ").ifBlank { bill.source }
+        val account = tail?.let { "尾号 $it" }
         return BillSummary(
             title = "待确认 $amountText",
-            primary = primary,
-            secondary = secondary,
+            direction = direction,
+            category = category,
+            merchant = merchant,
+            account = account,
             time = time,
-            compact = "待确认 $amountText",
+            compact = "$direction${String.format(Locale.CHINA, "%,.2f", bill.amount)}",
         )
     }
 

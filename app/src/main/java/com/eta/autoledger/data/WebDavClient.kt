@@ -34,10 +34,15 @@ object WebDavClient {
         .followSslRedirects(false)
         .build()
 
-    /** 一次备份/恢复的目标；`dir` 是备份目录，备份文件放在里面。 */
+    /** 一次 WebDAV 操作的目标目录。 */
     data class Target(val dir: String, val user: String, val pass: String) {
         val normalized: String get() = dir.trim().trimEnd('/')
         fun file(name: String): String = "$normalized/$name"
+        fun child(segment: String): Target {
+            val safe = segment.trim().trim('/')
+            require(safe.isNotEmpty() && safe != "." && safe != "..") { "WebDAV 子目录无效" }
+            return copy(dir = "$normalized/$safe")
+        }
     }
 
     data class RemoteFile(val bytes: ByteArray, val etag: String?)

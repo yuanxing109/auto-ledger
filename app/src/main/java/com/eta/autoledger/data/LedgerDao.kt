@@ -487,6 +487,10 @@ interface LedgerDao {
     @Query("UPDATE Bill SET is_deleted = 1, updated_at = :updatedAt WHERE is_deleted = 0")
     suspend fun softDeleteAll(updatedAt: Long): Int
 
+    /** 仅供历史快照恢复使用；调用方必须在外层 Room 事务中执行。 */
+    @Query("DELETE FROM Bill")
+    suspend fun clearAllPhysical()
+
     // ── 周期记账 ────────────────────────────────────────────────────────
 
     /** 所有模板（isRecurring = true）。模板数量是个位数，全表扫可接受。 */

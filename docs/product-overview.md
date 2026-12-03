@@ -40,7 +40,7 @@ AutoLedger 是一款 Android 本地优先记账工具，核心目标是把支付
 | 权限体检 | 通知使用权、短信、无障碍、电池、精确闹钟、通知渠道 | 已实现 |
 | 数据导入 | CSV、XLSX、微信、支付宝、通用模板 | 已实现 |
 | 数据导出 | CSV、XLSX、公共下载目录 | 已实现 |
-| WebDAV | 多设备双向同步、ETag 冲突保护、自动同步、仅上传备份 | 已实现 |
+| WebDAV | 手动多端同步、删除熔断、只增历史快照、30 份保留与快照恢复 | 已实现 |
 | 实时活动 | Live Updates 状态机（待确认 / 已记账 / 降级封装） | 已实现 |
 | 应用内更新 | 关于页手动检查 GitHub Releases，6 小时缓存并用浏览器打开下载页 | 已实现 |
 
@@ -99,7 +99,7 @@ AutoLedger 是一款 Android 本地优先记账工具，核心目标是把支付
 - 普通配置与二级分类：本地 SharedPreferences。
 - 敏感凭据：Android Keystore 加密存储。
 - AI：文本或图片发送到用户配置的 Endpoint。
-- WebDAV：账目 JSON 在用户配置的服务器与多台设备间双向同步。
+- WebDAV：`autoledger-sync.json` 用于手动多端同步，`backups/` 用于只增历史快照。
 - 应用没有自有账号、广告 SDK 或行为分析 SDK。
 
 实现细节见 [安全与隐私](security-and-privacy.md)。

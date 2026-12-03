@@ -40,7 +40,7 @@ flowchart TD
 | 解析 | `data/ParsePipeline.kt`、`RuleEngine.kt`、`NotificationRules.kt` | 规则优先级、金额与方向解析、兜底 |
 | AI | `network/`、`screenshot/` | 请求、Prompt、JSON 清洗、识图和确认 |
 | 领域规则 | `CategoryInference.kt`、`ParseDedup.kt`、`TransferPairMatcher.kt` | 分类、跨源合并、转账配对 |
-| 仓库 | `LedgerRepository.kt`、`ReportRepository.kt`、`WebDavSyncManager.kt` | 写入、查询、报表和双向同步编排 |
+| 仓库 | `LedgerRepository.kt`、`ReportRepository.kt`、`WebDavSyncManager.kt` | 写入、查询、报表、双轨同步与快照编排 |
 | 存储 | `LedgerDatabase.kt`、`LedgerDao.kt`、`AppPrefs.kt` | Room、SharedPreferences 与加密偏好 |
 | 系统集成 | `service/`、`reminder/`、`widget/`、`tile/` | 广播、任务、提醒、小部件和磁贴 |
 
@@ -50,7 +50,7 @@ flowchart TD
 
 1. `SecurePrefs.warmUp()` 后台预热 Keystore 加密存储。
 2. `HealthJobService.schedule()` 调度 15 分钟后台心跳。
-3. `BackupJobService.schedule()` 调度 WebDAV 自动同步检查。
+3. `BackupJobService.schedule()` 调度 WebDAV 历史快照检查。
 4. `ReminderScheduler.rescheduleAll()` 重建每日、每周和每月提醒。
 5. `RecurringWorker.schedule()` 与 `runNow()` 安排并补跑周期账单。
 6. 请求 Android 13+ 通知权限。
@@ -128,7 +128,7 @@ Back 键规则：
 | 任务 | 调度者 | 周期/触发 | 作用 |
 | --- | --- | --- | --- |
 | `HealthJobService` | JobScheduler | 约 15 分钟 | 尝试恢复权限、复检通知使用权、清理去重键 |
-| `BackupJobService` | JobScheduler | 定时 | 满足 20 小时间隔后执行 WebDAV 双向同步 |
+| `BackupJobService` | JobScheduler | 定时 | 满足 20 小时间隔后创建 WebDAV 历史快照，不执行同步 |
 | `RecurringWorker` | WorkManager | 每日 00:05 附近 | 生成当天周期账单 |
 | `ReminderScheduler` | AlarmManager | 每日/每周/每月 | 记账提醒和报表提醒 |
 | `ReminderBootReceiver` | 系统广播 | 开机/更新 | 重建被系统清空的提醒 |

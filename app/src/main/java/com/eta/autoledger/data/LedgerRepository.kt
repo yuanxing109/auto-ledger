@@ -669,6 +669,31 @@ object LedgerRepository {
         }
     }
 
+    /** 从历史快照恢复时覆盖本地全部账单。数据库失败会整体回滚，云端同步文件不受影响。 */
+    internal suspend fun replaceAllFromBackup(
+        context: Context,
+        entries: List<LedgerEntry>,
+        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+    ): Int = LedgerSyncGate.withWriteLock {
+        require(entries.isNotEmpty()) { "备份中没有可恢复的账目" }
+        val database = LedgerDatabase.get(context)
+        val dao = database.ledgerDao()
+        val now = System.currentTimeMillis()
+        onProgress(0, entries.size)
+        val inserted = database.withTransaction {
+            dao.clearAllPhysical()
+            val prepared = entries.map { entry ->
+                entry.copy(id = 0L, isDeleted = false).normalized(now)
+            }
+            val ids = dao.insertAll(prepared)
+            dao.releaseInvalidTransferPairs()
+            onProgress(entries.size, entries.size)
+            ids.count { it > 0L }
+        }
+        LedgerWidgetProvider.requestUpdate(context)
+        inserted
+    }
+
     fun parseTime(raw: String): Calendar? = AppDateFormats.parse(raw)
 
     fun formatTime(cal: Calendar = Calendar.getInstance()): String =

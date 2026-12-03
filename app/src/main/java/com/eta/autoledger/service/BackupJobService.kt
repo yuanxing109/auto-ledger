@@ -35,12 +35,12 @@ class BackupJobService : JobService() {
             try {
                 val result = BackupRunner.autoBackupIfDue(app, AppPrefs.get(app))
                 if (result != null && !result.ok) {
-                    Log.w(TAG, "定时同步失败：${result.message}")
+                Log.w(TAG, "定时备份失败：${result.message}")
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                Log.w(TAG, "定时同步异常", error)
+                Log.w(TAG, "定时备份异常", error)
             } finally {
                 params?.let { jobFinished(it, false) }
             }

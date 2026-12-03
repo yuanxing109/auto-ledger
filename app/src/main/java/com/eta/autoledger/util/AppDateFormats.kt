@@ -28,6 +28,7 @@ object AppDateFormats {
     val monthDayChinese: DateTimeFormatter = formatter("M月d日")
     val dashMonthDayTime: DateTimeFormatter = formatter("MM-dd HH:mm")
     val fileStamp: DateTimeFormatter = formatter("yyyyMMdd_HHmmss")
+    val backupStamp: DateTimeFormatter = formatter("yyyyMMdd-HHmmss")
 
     fun format(
         epochMillis: Long,

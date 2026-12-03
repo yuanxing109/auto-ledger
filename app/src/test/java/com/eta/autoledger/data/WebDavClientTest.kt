@@ -193,7 +193,7 @@ class WebDavClientTest {
         server.enqueue(MockResponse().setResponseCode(204))
         WebDavClient.uploadConditional(
             target = target(),
-            name = WebDavSyncManager.FILE_DATA,
+            name = WebDavSyncManager.FILE_SYNC,
             bytes = "data".toByteArray(),
             etag = "\"revision-1\"",
             createOnly = false,
@@ -204,7 +204,7 @@ class WebDavClientTest {
         assertThrows(WebDavClient.PreconditionFailedException::class.java) {
             WebDavClient.uploadConditional(
                 target = target(),
-                name = WebDavSyncManager.FILE_DATA,
+                name = WebDavSyncManager.FILE_SYNC,
                 bytes = "data".toByteArray(),
                 etag = "\"revision-1\"",
                 createOnly = false,
@@ -217,7 +217,7 @@ class WebDavClientTest {
         server.enqueue(MockResponse().setResponseCode(201))
         WebDavClient.uploadConditional(
             target = target(),
-            name = WebDavSyncManager.FILE_DATA,
+            name = WebDavSyncManager.FILE_SYNC,
             bytes = "data".toByteArray(),
             etag = null,
             createOnly = true,
@@ -231,7 +231,7 @@ class WebDavClientTest {
                 .addHeader("ETag", "\"revision-2\""),
         )
         val remote = requireNotNull(
-            WebDavClient.downloadWithMetadata(target(), WebDavSyncManager.FILE_DATA),
+            WebDavClient.downloadWithMetadata(target(), WebDavSyncManager.FILE_SYNC),
         )
         assertEquals("remote", remote.bytes.toString(Charsets.UTF_8))
         assertEquals("\"revision-2\"", remote.etag)

@@ -3,8 +3,13 @@ package com.eta.autoledger.data
 import android.content.Context
 import androidx.room.withTransaction
 import com.eta.autoledger.AppPrefs
+import com.eta.autoledger.util.AppDateFormats
 import com.eta.autoledger.widget.LedgerWidgetProvider
 import java.io.IOException
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -19,18 +24,34 @@ import kotlinx.coroutines.withContext
  */
 object WebDavSyncManager {
 
-    const val FILE_DATA = "autoledger-data.json"
-    const val FILE_LEGACY = "autoledger-backup.json"
+    const val FILE_SYNC = "autoledger-sync.json"
+    const val FILE_LEGACY_DATA = "autoledger-data.json"
+    const val FILE_LEGACY_BACKUP = "autoledger-backup.json"
+    const val BACKUP_DIRECTORY = "backups"
+    const val MAX_BACKUP_COUNT = 30
     const val TOMBSTONE_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
+    const val MAX_CLOUD_DELETED_RATIO = 0.20
+    const val MIN_SIZE_RATIO = 0.50
     private const val MAX_SYNC_ATTEMPTS = 3
+    private const val MAX_BACKUP_NAME_ATTEMPTS = 100
+    private const val SAFETY_WARNING =
+        "云端数据存在大量删除或缺失，可能为误操作，已阻止覆盖。请前往备份页面手动恢复或手动确认强制覆盖。"
+    private val backupNamePattern = Regex("^autoledger-backup-(\\d{8}-\\d{6})(?:-(\\d+))?\\.json$")
+    private val backupTokenFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
 
     enum class Stage(val label: String, val progress: Float) {
-        CHECK_DIRECTORY("正在检查云目录…", 0.15f),
-        DOWNLOAD("正在下载云端数据…", 0.35f),
-        MERGE("正在合并本地与云端变化…", 0.62f),
-        UPLOAD("正在上传合并结果…", 0.84f),
-        PURGE("正在清理过期删除记录…", 0.95f),
-        DONE("同步完成", 1f),
+        CHECK_DIRECTORY("正在检查云目录…", 0.10f),
+        DOWNLOAD("正在下载同步数据…", 0.25f),
+        SAFETY_CHECK("正在检查云端数据安全…", 0.40f),
+        MERGE("正在合并本地与云端变化…", 0.55f),
+        UPLOAD("正在上传同步结果…", 0.78f),
+        PURGE("正在清理过期删除记录…", 0.92f),
+        BACKUP_UPLOAD("正在创建历史备份快照…", 0.65f),
+        BACKUP_CLEANUP("正在清理旧备份…", 0.92f),
+        BACKUP_LIST("正在读取历史备份列表…", 0.40f),
+        RESTORE_DOWNLOAD("正在下载历史备份…", 0.35f),
+        RESTORE_APPLY("正在恢复本地数据…", 0.78f),
+        DONE("操作完成", 1f),
     }
 
     data class SyncStats(
@@ -44,6 +65,24 @@ object WebDavSyncManager {
         val ok: Boolean,
         val message: String,
         val stats: SyncStats? = null,
+        val safetyTrip: SafetyTrip? = null,
+    )
+
+    data class SafetyTrip(
+        val remoteCount: Int,
+        val localCount: Int,
+        val deletedCount: Int,
+        val reasons: List<String>,
+    ) {
+        val message: String get() = SAFETY_WARNING + "\n" + reasons.joinToString("；")
+    }
+
+    class SafetyTripException(val safetyTrip: SafetyTrip) : IOException(safetyTrip.message)
+
+    data class BackupFile(
+        val name: String,
+        val createdAt: Long,
+        val sequence: Int,
     )
 
     internal data class SnapshotMerge(
@@ -55,11 +94,13 @@ object WebDavSyncManager {
         val bytes: ByteArray?,
         val etag: String?,
         val createOnly: Boolean,
+        val fileExists: Boolean,
     )
 
     suspend fun sync(
         context: Context,
         prefs: AppPrefs,
+        forceOverride: Boolean = false,
         onStage: (Stage) -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
         val target = WebDavClient.target(prefs)
@@ -74,14 +115,20 @@ object WebDavSyncManager {
                 val remote = downloadRemoteSnapshot(target)
                 val remoteEntries = remote.bytes?.let(BackupCodec::decode).orEmpty()
 
-                onStage(Stage.MERGE)
+                onStage(Stage.SAFETY_CHECK)
                 val stats = LedgerSyncGate.withWriteLock {
                     val appDb = LedgerDatabase.get(context)
                     val dao = appDb.ledgerDao()
                     val now = System.currentTimeMillis()
                     val cutoff = now - TOMBSTONE_RETENTION_MS
                     val merge = appDb.withTransaction {
-                        val localBefore = ensureStableIdentity(dao, dao.getAllIncludingDeleted(), now)
+                        val localRaw = dao.getAllIncludingDeleted()
+                        if (!forceOverride) {
+                            evaluateSafety(local = localRaw, remote = remoteEntries, remoteExists = remote.fileExists)
+                                ?.let { throw SafetyTripException(it) }
+                        }
+                        onStage(Stage.MERGE)
+                        val localBefore = ensureStableIdentity(dao, localRaw, now)
                         val result = mergeSnapshots(local = localBefore, remote = remoteEntries)
                         applyMergedSnapshot(dao, localBefore, result.entries)
                         // 合并后重新校验转账对，并从数据库取最终快照；否则云端半对转账会长期隐藏统计。
@@ -102,7 +149,7 @@ object WebDavSyncManager {
                     val snapshot = merge.entries.filterNot { it.isDeleted && it.updatedAt < cutoff }
                     WebDavClient.uploadConditional(
                         target = target,
-                        name = FILE_DATA,
+                        name = FILE_SYNC,
                         bytes = BackupCodec.encode(snapshot, exportedAt = now),
                         etag = remote.etag,
                         createOnly = remote.createOnly,
@@ -116,13 +163,17 @@ object WebDavSyncManager {
                     merge.stats.copy(purgedTombstones = purged)
                 }
 
-                prefs.davLastAt = System.currentTimeMillis()
+                prefs.davLastSyncAt = System.currentTimeMillis()
                 val message = successMessage(stats)
                 prefs.davLastResult = "成功 · $message"
                 onStage(Stage.DONE)
                 return@withContext Result(true, message, stats)
             } catch (error: CancellationException) {
                 throw error
+            } catch (error: SafetyTripException) {
+                val detail = "已阻止 · ${error.safetyTrip.message}"
+                prefs.davLastResult = detail
+                return@withContext Result(false, error.safetyTrip.message, safetyTrip = error.safetyTrip)
             } catch (error: WebDavClient.PreconditionFailedException) {
                 lastError = error
             } catch (error: Exception) {
@@ -133,8 +184,8 @@ object WebDavSyncManager {
         fail(prefs, lastError?.message ?: "同步失败", onStage, lastError?.javaClass?.simpleName)
     }
 
-    /** 旧功能：以本地快照覆盖云端，不下载也不合并。 */
-    suspend fun uploadOnly(
+    /** 创建只增不覆盖的历史快照，不触碰多端同步文件。 */
+    suspend fun createSnapshot(
         context: Context,
         prefs: AppPrefs,
         onStage: (Stage) -> Unit = {},
@@ -144,25 +195,89 @@ object WebDavSyncManager {
         try {
             onStage(Stage.CHECK_DIRECTORY)
             WebDavClient.ensureDir(target)
-            val stats = LedgerSyncGate.withWriteLock {
-                val dao = LedgerDatabase.get(context).ledgerDao()
-                val now = System.currentTimeMillis()
-                val cutoff = now - TOMBSTONE_RETENTION_MS
-                val snapshot = dao.getAllIncludingDeleted()
-                    .filterNot { it.isDeleted && it.updatedAt < cutoff }
-                onStage(Stage.UPLOAD)
-                WebDavClient.upload(
-                    target,
-                    FILE_DATA,
-                    BackupCodec.encode(snapshot, exportedAt = now),
-                )
-                SyncStats(uploadedChanges = snapshot.size)
+            val backups = target.child(BACKUP_DIRECTORY)
+            WebDavClient.ensureDir(backups)
+
+            val entries = LedgerSyncGate.withWriteLock {
+                LedgerDatabase.get(context).ledgerDao()
+                    .getAllIncludingDeleted()
+                    .filterNot { it.isDeleted }
             }
-            prefs.davLastAt = System.currentTimeMillis()
-            val message = "已上传 ${stats.uploadedChanges} 条本地数据"
+            if (entries.isEmpty()) {
+                throw IOException("本机没有可备份的账目")
+            }
+
+            onStage(Stage.BACKUP_UPLOAD)
+            val now = System.currentTimeMillis()
+            val uploadedName = uploadNewSnapshot(
+                target = backups,
+                bytes = BackupCodec.encode(entries, exportedAt = now),
+                now = now,
+            )
+
+            onStage(Stage.BACKUP_CLEANUP)
+            val cleanupMessage = try {
+                val deleted = pruneOldBackups(backups)
+                if (deleted > 0) "，已清理 $deleted 个旧备份" else ""
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                "，旧备份清理失败：${error.message ?: error.javaClass.simpleName}"
+            }
+
+            prefs.davLastBackupAt = now
+            val message = "已创建历史备份 $uploadedName，包含 ${entries.size} 条有效数据$cleanupMessage"
             prefs.davLastResult = "成功 · $message"
             onStage(Stage.DONE)
-            Result(true, message, stats)
+            Result(true, message, SyncStats(uploadedChanges = entries.size))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            fail(prefs, error.message ?: error.javaClass.simpleName, onStage, error.javaClass.simpleName)
+        }
+    }
+
+    suspend fun listBackups(prefs: AppPrefs): List<BackupFile> = withContext(Dispatchers.IO) {
+        val target = WebDavClient.target(prefs)
+            ?: throw IOException("请先填写 WebDAV 地址、账号与应用密码")
+        WebDavClient.ensureDir(target)
+        val backups = target.child(BACKUP_DIRECTORY)
+        WebDavClient.ensureDir(backups)
+        WebDavClient.list(backups)
+            .mapNotNull(::parseBackupFile)
+            .sortedWith(compareByDescending<BackupFile> { it.createdAt }.thenByDescending { it.sequence })
+    }
+
+    /** 恢复历史快照会覆盖本机全部账目，但不会修改 autoledger-sync.json。 */
+    suspend fun restoreBackup(
+        context: Context,
+        prefs: AppPrefs,
+        name: String,
+        onStage: (Stage) -> Unit = {},
+    ): Result = withContext(Dispatchers.IO) {
+        val target = WebDavClient.target(prefs)
+            ?: return@withContext fail(prefs, "请先填写 WebDAV 地址、账号与应用密码", onStage)
+        if (parseBackupFile(name) == null) {
+            return@withContext fail(prefs, "备份文件名无效", onStage)
+        }
+        try {
+            onStage(Stage.CHECK_DIRECTORY)
+            WebDavClient.ensureDir(target)
+            val backups = target.child(BACKUP_DIRECTORY)
+            WebDavClient.ensureDir(backups)
+
+            onStage(Stage.RESTORE_DOWNLOAD)
+            val bytes = WebDavClient.download(backups, name)
+                ?: throw IOException("云端备份不存在：$name")
+            val entries = BackupCodec.decode(bytes)
+            if (entries.isEmpty()) throw IOException("备份中没有可恢复的账目，已拒绝覆盖本地")
+
+            onStage(Stage.RESTORE_APPLY)
+            val restored = LedgerRepository.replaceAllFromBackup(context, entries)
+            val message = "已从 $name 恢复 $restored 条账目"
+            prefs.davLastResult = "成功 · $message"
+            onStage(Stage.DONE)
+            Result(true, message, SyncStats(downloadedChanges = restored))
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -171,12 +286,105 @@ object WebDavSyncManager {
     }
 
     private fun downloadRemoteSnapshot(target: WebDavClient.Target): RemoteSnapshot {
-        val current = WebDavClient.downloadWithMetadata(target, FILE_DATA)
+        val current = WebDavClient.downloadWithMetadata(target, FILE_SYNC)
         if (current != null) {
-            return RemoteSnapshot(current.bytes, current.etag, createOnly = false)
+            return RemoteSnapshot(current.bytes, current.etag, createOnly = false, fileExists = true)
         }
-        val legacy = WebDavClient.downloadWithMetadata(target, FILE_LEGACY)
-        return RemoteSnapshot(legacy?.bytes, legacy?.etag, createOnly = true)
+        val legacyData = WebDavClient.downloadWithMetadata(target, FILE_LEGACY_DATA)
+        if (legacyData != null) {
+            return RemoteSnapshot(legacyData.bytes, legacyData.etag, createOnly = true, fileExists = true)
+        }
+        val legacyBackup = WebDavClient.downloadWithMetadata(target, FILE_LEGACY_BACKUP)
+        if (legacyBackup != null) {
+            return RemoteSnapshot(legacyBackup.bytes, legacyBackup.etag, createOnly = true, fileExists = true)
+        }
+        return RemoteSnapshot(bytes = null, etag = null, createOnly = true, fileExists = false)
+    }
+
+    /** 在合并写入前阻止云端大量删除或两端记录数量严重失衡。 */
+    internal fun evaluateSafety(
+        local: List<LedgerEntry>,
+        remote: List<LedgerEntry>,
+        remoteExists: Boolean,
+    ): SafetyTrip? {
+        if (!remoteExists || (local.isEmpty() && remote.isEmpty())) return null
+        val deleted = remote.count { it.isDeleted }
+        val reasons = mutableListOf<String>()
+        if (remote.isNotEmpty()) {
+            val deletedRatio = deleted.toDouble() / remote.size
+            if (deletedRatio > MAX_CLOUD_DELETED_RATIO) {
+                reasons += "云端 ${remote.size} 条数据中有 $deleted 条删除记录，占 ${(deletedRatio * 100).toInt()}%"
+            }
+        }
+        if (local.isNotEmpty()) {
+            val larger = maxOf(local.size, remote.size).coerceAtLeast(1)
+            val smaller = minOf(local.size, remote.size)
+            val ratio = smaller.toDouble() / larger
+            if (ratio < MIN_SIZE_RATIO) {
+                reasons += "云端与本地记录数量差异过大：云端 ${remote.size} 条，本地 ${local.size} 条"
+            }
+        }
+        if (reasons.isEmpty()) return null
+        return SafetyTrip(
+            remoteCount = remote.size,
+            localCount = local.size,
+            deletedCount = deleted,
+            reasons = reasons,
+        )
+    }
+
+    internal fun backupFileName(timestamp: Long, sequence: Int = 1): String {
+        val token = AppDateFormats.format(timestamp, AppDateFormats.backupStamp)
+        val suffix = if (sequence <= 1) "" else "-$sequence"
+        return "autoledger-backup-$token$suffix.json"
+    }
+
+    internal fun parseBackupFile(name: String): BackupFile? {
+        val match = backupNamePattern.matchEntire(name) ?: return null
+        val createdAt = try {
+            LocalDateTime.parse(match.groupValues[1], backupTokenFormatter)
+                .atZone(ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli()
+        } catch (_: Exception) {
+            return null
+        }
+        val sequence = match.groupValues[2].takeIf(String::isNotBlank)?.toIntOrNull() ?: 1
+        return BackupFile(name = name, createdAt = createdAt, sequence = sequence)
+    }
+
+    private fun uploadNewSnapshot(
+        target: WebDavClient.Target,
+        bytes: ByteArray,
+        now: Long,
+    ): String {
+        for (sequence in 1..MAX_BACKUP_NAME_ATTEMPTS) {
+            val name = backupFileName(now, sequence)
+            try {
+                WebDavClient.uploadConditional(
+                    target = target,
+                    name = name,
+                    bytes = bytes,
+                    etag = null,
+                    createOnly = true,
+                )
+                return name
+            } catch (_: WebDavClient.PreconditionFailedException) {
+                // 同一秒已有快照时改用递增后缀，If-None-Match 保证绝不覆盖旧文件。
+            }
+        }
+        throw IOException("同一时间点备份文件过多，无法创建唯一历史快照")
+    }
+
+    private fun pruneOldBackups(target: WebDavClient.Target): Int {
+        val all = WebDavClient.list(target).mapNotNull(::parseBackupFile)
+            .sortedWith(compareByDescending<BackupFile> { it.createdAt }.thenByDescending { it.sequence })
+        var deleted = 0
+        all.drop(MAX_BACKUP_COUNT).forEach { file ->
+            WebDavClient.delete(target, file.name)
+            deleted++
+        }
+        return deleted
     }
 
     private suspend fun ensureStableIdentity(

@@ -1,8 +1,12 @@
 package com.eta.autoledger.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.eta.autoledger.util.AppDateFormats
+import java.util.Calendar
 
 class WebDavSyncManagerMergeTest {
 
@@ -71,6 +75,41 @@ class WebDavSyncManagerMergeTest {
         assertEquals(1, merged.stats.uploadedChanges)
         assertEquals(0, merged.stats.downloadedChanges)
         assertEquals(0, merged.stats.localOverwritten)
+    }
+
+    @Test
+    fun `云端一百条而本地十条时触发同步熔断`() {
+        val remote = List(100) { index ->
+            entry("remote-$index", updatedAt = 1_000L + index, amount = index + 1.0)
+        }
+        val local = List(10) { index ->
+            entry("local-$index", updatedAt = 2_000L + index, amount = index + 1.0)
+        }
+
+        val trip = WebDavSyncManager.evaluateSafety(local, remote, remoteExists = true)
+
+        assertNotNull(trip)
+        assertEquals(100, trip?.remoteCount)
+        assertEquals(10, trip?.localCount)
+        assertTrue(trip?.reasons.orEmpty().any { it.contains("数量差异过大") })
+    }
+
+    @Test
+    fun `同一秒创建多个快照文件名递增且不覆盖`() {
+        val timestamp = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 3, 9, 8, 7)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val expectedToken = AppDateFormats.format(timestamp, AppDateFormats.backupStamp)
+
+        val first = WebDavSyncManager.backupFileName(timestamp, sequence = 1)
+        val second = WebDavSyncManager.backupFileName(timestamp, sequence = 2)
+
+        assertEquals("autoledger-backup-$expectedToken.json", first)
+        assertEquals("autoledger-backup-$expectedToken-2.json", second)
+        assertNotEquals(first, second)
+        assertNotNull(WebDavSyncManager.parseBackupFile(first))
+        assertNotNull(WebDavSyncManager.parseBackupFile(second))
     }
 
     private fun entry(

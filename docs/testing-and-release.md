@@ -4,7 +4,7 @@
 
 单元测试使用 JUnit 4 和纯 JVM 依赖。Android 类型依赖通过 `unitTests.isReturnDefaultValues = true` 与纯规则抽取隔离。
 
-2026-12-03 文档基线的单元测试结果为 385 条通过、0 失败、0 错误。新增逻辑应补充针对性测试，避免只依赖手工验证。
+2026-12-03 文档基线的单元测试结果为 387 条通过、0 失败、0 错误。新增逻辑应补充针对性测试，避免只依赖手工验证。
 
 ## 2. 核心测试域
 
@@ -24,7 +24,7 @@
 | `LedgerMigrationV5Test` | 子分类迁移 |
 | `LedgerMigrationV6Test` | 转账字段迁移 |
 | `LedgerMigrationV8Test` | 同步字段、稳定外部 ID 和索引迁移 |
-| `WebDavSyncManagerMergeTest` | 本地/云端并集、时间戳胜出和删除墓碑冲突 |
+| `WebDavSyncManagerMergeTest` | 并集合并、删除墓碑冲突、100/10 熔断与防覆盖快照名 |
 | `WebDavClientTest` | WebDAV 目录、下载、ETag 条件上传和 412 冲突 |
 | `CsvImporterTest` | 微信、支付宝和通用 CSV |
 | `ImportSafetyTest` | 导入去重、AI 多笔和安全边界 |

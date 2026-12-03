@@ -240,16 +240,26 @@ class AppPrefs private constructor(context: Context) {
         set(value) { davPassState = value; writeSecret("dav_pass", value) }
 
     private var davAutoState by mutableStateOf(prefs.getBoolean("dav_auto", false))
-    /** 是否每天定时双向同步。 */
+    /** 是否每天定时创建历史备份快照。 */
     var davAuto: Boolean
         get() = davAutoState
         set(value) { davAutoState = value; prefs.edit { putBoolean("dav_auto", value) } }
 
-    private var davLastAtState by mutableLongStateOf(prefs.getLong("dav_last_at", 0L))
+    private val legacyDavLastAt = prefs.getLong("dav_last_at", 0L)
+    private var davLastSyncAtState by mutableLongStateOf(
+        prefs.getLong("dav_last_sync_at", legacyDavLastAt),
+    )
+    private var davLastBackupAtState by mutableLongStateOf(
+        prefs.getLong("dav_last_backup_at", 0L),
+    )
     private var davLastResultState by mutableStateOf(prefs.getString("dav_last_result", "") ?: "")
-    var davLastAt: Long
-        get() = davLastAtState
-        set(value) { davLastAtState = value; prefs.edit { putLong("dav_last_at", value) } }
+    var davLastSyncAt: Long
+        get() = davLastSyncAtState
+        set(value) { davLastSyncAtState = value; prefs.edit { putLong("dav_last_sync_at", value) } }
+
+    var davLastBackupAt: Long
+        get() = davLastBackupAtState
+        set(value) { davLastBackupAtState = value; prefs.edit { putLong("dav_last_backup_at", value) } }
 
     var davLastResult: String
         get() = davLastResultState

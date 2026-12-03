@@ -188,6 +188,55 @@ class WebDavClientTest {
         assertTrue(error.message.orEmpty().contains("HTTP 403"))
     }
 
+    @Test
+    fun conditionalUploadUsesEtagAndRejectsLostUpdate() {
+        server.enqueue(MockResponse().setResponseCode(204))
+        WebDavClient.uploadConditional(
+            target = target(),
+            name = WebDavSyncManager.FILE_DATA,
+            bytes = "data".toByteArray(),
+            etag = "\"revision-1\"",
+            createOnly = false,
+        )
+        assertEquals("\"revision-1\"", server.takeRequest().getHeader("If-Match"))
+
+        server.enqueue(MockResponse().setResponseCode(412))
+        assertThrows(WebDavClient.PreconditionFailedException::class.java) {
+            WebDavClient.uploadConditional(
+                target = target(),
+                name = WebDavSyncManager.FILE_DATA,
+                bytes = "data".toByteArray(),
+                etag = "\"revision-1\"",
+                createOnly = false,
+            )
+        }
+    }
+
+    @Test
+    fun createOnlyUploadUsesIfNoneMatchAndDownloadKeepsEtag() {
+        server.enqueue(MockResponse().setResponseCode(201))
+        WebDavClient.uploadConditional(
+            target = target(),
+            name = WebDavSyncManager.FILE_DATA,
+            bytes = "data".toByteArray(),
+            etag = null,
+            createOnly = true,
+        )
+        assertEquals("*", server.takeRequest().getHeader("If-None-Match"))
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("remote")
+                .addHeader("ETag", "\"revision-2\""),
+        )
+        val remote = requireNotNull(
+            WebDavClient.downloadWithMetadata(target(), WebDavSyncManager.FILE_DATA),
+        )
+        assertEquals("remote", remote.bytes.toString(Charsets.UTF_8))
+        assertEquals("\"revision-2\"", remote.etag)
+    }
+
     private fun target(path: String = "/dav/backup"): WebDavClient.Target =
         WebDavClient.Target(server.url(path).toString().trimEnd('/'), "user", "密码")
 }

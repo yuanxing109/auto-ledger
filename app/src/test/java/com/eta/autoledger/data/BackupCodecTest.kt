@@ -19,6 +19,8 @@ class BackupCodecTest {
             source = "微信通知",
             externalId = "rul-test",
             noteOrigin = NoteOrigin.RULE,
+            updatedAt = 1_764_561_600_500L,
+            isDeleted = true,
         )
 
         val encoded = BackupCodec.encode(listOf(entry))
@@ -27,6 +29,8 @@ class BackupCodecTest {
 
         assertEquals(entry.note, restored.note)
         assertEquals(NoteOrigin.RULE, restored.noteOrigin)
+        assertEquals(entry.updatedAt, restored.updatedAt)
+        assertEquals(true, restored.isDeleted)
     }
 
     @Test
@@ -42,6 +46,8 @@ class BackupCodecTest {
 
         assertEquals(NoteOrigin.AUTO, restored[0].noteOrigin)
         assertEquals(NoteOrigin.MANUAL, restored[1].noteOrigin)
+        assertEquals(0L, restored[0].updatedAt)
+        assertEquals(false, restored[0].isDeleted)
     }
 
     @Test

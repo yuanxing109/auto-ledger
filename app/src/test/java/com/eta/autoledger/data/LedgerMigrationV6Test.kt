@@ -143,5 +143,11 @@ class LedgerMigrationV6Test {
         LedgerSchema.V6_ADD_TRANSFER_FIELDS.forEach { sql ->
             db.createStatement().use { it.execute(sql) }
         }
+        LedgerSchema.V7_ADD_NOTE_ORIGIN.forEach { sql ->
+            db.createStatement().use { it.execute(sql) }
+        }
+        LedgerSchema.V8_ADD_SYNC_FIELDS.forEach { sql ->
+            db.createStatement().use { it.execute(sql) }
+        }
     }
 }

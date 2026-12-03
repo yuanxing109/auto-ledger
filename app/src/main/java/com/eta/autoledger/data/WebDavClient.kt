@@ -40,6 +40,11 @@ object WebDavClient {
         fun file(name: String): String = "$normalized/$name"
     }
 
+    data class RemoteFile(val bytes: ByteArray, val etag: String?)
+
+    class PreconditionFailedException(url: String) :
+        IOException("云端文件已被其他设备更新，需要重新合并：$url")
+
     /** 把设置项转成 Target，未配置完整返回 null。 */
     fun target(prefs: com.eta.autoledger.AppPrefs): Target? =
         if (!prefs.davConfigured()) null else Target(prefs.davUrl, prefs.davUser, prefs.davPass)
@@ -108,15 +113,49 @@ object WebDavClient {
     /** 上传到目录下的固定文件名。 */
     fun upload(target: Target, name: String, bytes: ByteArray) = put(target, target.file(name), bytes)
 
-    /** 文件不存在返回 null。 */
-    fun download(target: Target, name: String): ByteArray? =
-        client.newCall(newRequest(target, "GET", target.file(name), null).build()).execute().use { response ->
+    /** 下载同步文件并保留 ETag，供条件上传防止并发覆盖。 */
+    fun downloadWithMetadata(target: Target, name: String): RemoteFile? {
+        val url = target.file(name)
+        return client.newCall(newRequest(target, "GET", url, null).build()).execute().use { response ->
             when {
                 response.code == 404 -> null
-                response.isSuccessful -> response.body?.bytes() ?: ByteArray(0)
+                response.isSuccessful -> RemoteFile(
+                    bytes = response.body?.bytes() ?: ByteArray(0),
+                    etag = response.header("ETag")?.takeIf(String::isNotBlank),
+                )
                 else -> throw IOException("下载失败：HTTP ${response.code}")
             }
         }
+    }
+
+    /** 文件不存在返回 null。 */
+    fun download(target: Target, name: String): ByteArray? =
+        downloadWithMetadata(target, name)?.bytes
+
+    /**
+     * 带并发保护的 PUT。
+     *
+     * createOnly 对应 If-None-Match: *，首次创建文件时使用；已有文件必须携带 ETag，
+     * 服务器返回 412 时由同步管理器重新下载并合并。
+     */
+    fun uploadConditional(
+        target: Target,
+        name: String,
+        bytes: ByteArray,
+        etag: String?,
+        createOnly: Boolean,
+    ) {
+        val url = target.file(name)
+        val builder = newRequest(target, "PUT", url, bytes.toRequestBody())
+        if (createOnly) {
+            builder.header("If-None-Match", "*")
+        } else if (!etag.isNullOrBlank()) {
+            builder.header("If-Match", etag)
+        }
+        val code = client.newCall(builder.build()).execute().use { it.code }
+        if (code == 412) throw PreconditionFailedException(url)
+        if (code !in 200..299) throw IOException("上传失败：HTTP $code")
+    }
 
     /** 列目录里的文件名（不含路径）。 */
     fun list(target: Target): List<String> {

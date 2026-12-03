@@ -2,6 +2,7 @@ package com.eta.autoledger.data
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import androidx.room.Database
 import androidx.room.Room
@@ -28,12 +29,14 @@ internal fun legacyLedgerEntry(
     timeMillis = timeMillis,
     note = note,
     source = source,
+    externalId = "legacy-" + UUID.randomUUID(),
+    updatedAt = System.currentTimeMillis(),
     noteOrigin = NoteOrigin.fromLegacySource(source),
 )
 
 @Database(
     entities = [LedgerEntry::class, SeenKeyEntity::class, RuleEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class LedgerDatabase : RoomDatabase() {
@@ -64,6 +67,7 @@ abstract class LedgerDatabase : RoomDatabase() {
                             MIGRATION_4_5,
                             MIGRATION_5_6,
                             MIGRATION_6_7,
+                            MIGRATION_7_8,
                         )
                         .addCallback(SeedCallback)
                         .build()
@@ -147,6 +151,13 @@ abstract class LedgerDatabase : RoomDatabase() {
         private val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 LedgerSchema.V7_ADD_NOTE_ORIGIN.forEach(db::execSQL)
+            }
+        }
+
+        /** v7 → v8：历史账单补齐同步时间戳与稳定外部 ID。 */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                LedgerSchema.V8_ADD_SYNC_FIELDS.forEach(db::execSQL)
             }
         }
 

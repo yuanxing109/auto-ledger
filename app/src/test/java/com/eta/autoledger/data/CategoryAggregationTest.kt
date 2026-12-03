@@ -40,7 +40,9 @@ class CategoryAggregationTest {
                     `is_recurring` INTEGER NOT NULL DEFAULT 0,
                     `recurring_rule` TEXT,
                     `is_transfer` INTEGER NOT NULL DEFAULT 0,
-                    `transfer_pair_id` TEXT
+                    `transfer_pair_id` TEXT,
+                    `updated_at` INTEGER NOT NULL DEFAULT 0,
+                    `is_deleted` INTEGER NOT NULL DEFAULT 0
                 )
                 """.trimIndent(),
             )

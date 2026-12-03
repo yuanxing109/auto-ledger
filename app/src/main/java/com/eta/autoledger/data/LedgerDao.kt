@@ -34,13 +34,13 @@ internal object LedgerDaoSql {
         "SELECT category AS name, sub_category AS subCategory, " +
             "COALESCE(SUM(amount), 0.0) AS total, COUNT(*) AS count FROM Bill " +
             "WHERE ((:income = 1 AND type = 'income') OR (:income = 0 AND type = 'expense')) " +
-            "AND is_recurring = 0 AND is_transfer = 0 " +
+            "AND is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND timestamp >= :start AND timestamp < :end " +
             "GROUP BY category, sub_category ORDER BY category ASC, total DESC"
 
     const val CATEGORY_DETAIL_PAGE =
         "SELECT * FROM Bill " +
-            "WHERE is_recurring = 0 AND is_transfer = 0 AND type = :type " +
+        "WHERE is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 AND type = :type " +
             "AND category IN (:categories) " +
             "AND timestamp >= :start AND timestamp < :end " +
             "AND (:subCategoryMode = 0 " +
@@ -51,39 +51,45 @@ internal object LedgerDaoSql {
 
     const val COUNT_SUB_CATEGORY_BILLS =
         "SELECT COUNT(*) FROM Bill WHERE type = :type AND category = :category " +
-            "AND sub_category = :subCategory"
+            "AND sub_category = :subCategory AND is_deleted = 0"
 
     const val MOVE_SUB_CATEGORY_BILLS =
-        "UPDATE Bill SET sub_category = :target WHERE type = :type AND category = :category " +
-            "AND sub_category = :source"
+        "UPDATE Bill SET sub_category = :target, " +
+            "updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000 " +
+            "WHERE type = :type AND category = :category AND sub_category = :source " +
+            "AND is_deleted = 0"
 
     /** 配对候选：只查真实账单、未合并、方向相反、金额精确到分且时间差不超过 5 分钟。 */
     const val TRANSFER_PAIR_CANDIDATES =
-        "SELECT * FROM Bill WHERE is_recurring = 0 AND is_transfer = 0 " +
+        "SELECT * FROM Bill WHERE is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND id != :entryId AND type = :oppositeType " +
             "AND ABS(CAST(ROUND(amount * 100) AS INTEGER)) = :amountCents " +
             "AND timestamp BETWEEN :since AND :until " +
             "ORDER BY ABS(timestamp - :centerTime) ASC, id ASC"
 
     const val CLAIM_TRANSFER_PAIR =
-        "UPDATE Bill SET is_transfer = 1, transfer_pair_id = :pairId " +
-            "WHERE id IN (:firstId, :secondId) AND is_transfer = 0"
+        "UPDATE Bill SET is_transfer = 1, transfer_pair_id = :pairId, " +
+            "updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000 " +
+            "WHERE id IN (:firstId, :secondId) AND is_transfer = 0 AND is_deleted = 0"
 
     const val RELEASE_TRANSFER_PAIR =
-        "UPDATE Bill SET is_transfer = 0, transfer_pair_id = NULL " +
-            "WHERE transfer_pair_id = :pairId"
+        "UPDATE Bill SET is_transfer = 0, transfer_pair_id = NULL, " +
+            "updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000 " +
+            "WHERE transfer_pair_id = :pairId AND is_deleted = 0"
 
     const val CLEAR_DANGLING_TRANSFER_PAIRS =
-        "UPDATE Bill SET is_transfer = 0, transfer_pair_id = NULL " +
-            "WHERE transfer_pair_id IS NOT NULL " +
+        "UPDATE Bill SET is_transfer = 0, transfer_pair_id = NULL, " +
+            "updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000 " +
+            "WHERE transfer_pair_id IS NOT NULL AND is_deleted = 0 " +
             "AND (SELECT COUNT(*) FROM Bill AS paired " +
-            "WHERE paired.transfer_pair_id = Bill.transfer_pair_id) < 2"
+            "WHERE paired.transfer_pair_id = Bill.transfer_pair_id AND paired.is_deleted = 0) < 2"
 
     /** 备份恢复时，只认完整的一对同 pair、金额分相等、方向相反。 */
     const val RELEASE_INVALID_TRANSFER_PAIRS =
-        "UPDATE Bill SET is_transfer = 0, transfer_pair_id = NULL " +
-            "WHERE transfer_pair_id IS NOT NULL AND transfer_pair_id IN (" +
-            "SELECT transfer_pair_id FROM Bill WHERE transfer_pair_id IS NOT NULL " +
+        "UPDATE Bill SET is_transfer = 0, transfer_pair_id = NULL, " +
+            "updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000 " +
+            "WHERE transfer_pair_id IS NOT NULL AND is_deleted = 0 AND transfer_pair_id IN (" +
+            "SELECT transfer_pair_id FROM Bill WHERE transfer_pair_id IS NOT NULL AND is_deleted = 0 " +
             "GROUP BY transfer_pair_id HAVING COUNT(*) != 2 " +
             "OR SUM(CASE WHEN type = 'expense' THEN 1 ELSE 0 END) != 1 " +
             "OR SUM(CASE WHEN type = 'income' THEN 1 ELSE 0 END) != 1 " +
@@ -92,8 +98,13 @@ internal object LedgerDaoSql {
 
     /** 自动记账跨源合并候选：精确金额、同方向、时间窗最多 5 分钟。 */
     const val TIMED_MERGE_CANDIDATES =
-        "SELECT * FROM Bill WHERE is_recurring = 0 AND is_transfer = 0 " +
+        "SELECT * FROM Bill WHERE is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND CAST(ROUND(amount * 100) AS INTEGER) = :amountCents AND type = :type " +
+            "AND timestamp BETWEEN :since AND :until ORDER BY timestamp ASC, id ASC"
+
+    /** 导入预览一次性拉取时间范围内的候选账单，避免每行发起一次数据库查询。 */
+    const val IMPORT_DEDUP_CANDIDATES =
+        "SELECT * FROM Bill WHERE is_recurring = 0 AND is_deleted = 0 " +
             "AND timestamp BETWEEN :since AND :until ORDER BY timestamp ASC, id ASC"
 }
 
@@ -129,10 +140,10 @@ data class ImportRow(
 @Dao
 interface LedgerDao {
     // id DESC 是必要的：timestamp 只到毫秒，同一毫秒内的多条需要稳定次序，否则分页会漏行/重行。
-    @Query("SELECT * FROM Bill WHERE is_recurring = 0 ORDER BY timestamp DESC, id DESC")
+    @Query("SELECT * FROM Bill WHERE is_recurring = 0 AND is_deleted = 0 ORDER BY timestamp DESC, id DESC")
     fun observeAll(): Flow<List<LedgerEntry>>
 
-    @Query("SELECT * FROM Bill WHERE is_recurring = 0 ORDER BY timestamp DESC, id DESC LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM Bill WHERE is_recurring = 0 AND is_deleted = 0 ORDER BY timestamp DESC, id DESC LIMIT :limit OFFSET :offset")
     fun observePaging(limit: Int, offset: Int): Flow<List<LedgerEntry>>
 
     /**
@@ -140,24 +151,25 @@ interface LedgerDao {
      * 不像 LIMIT/OFFSET 那样每翻一页都要扫描并丢弃前面所有行。
      */
     @Query(
-        "SELECT * FROM Bill WHERE is_recurring = 0 AND (timestamp < :cursorTime OR (timestamp = :cursorTime AND id < :cursorId)) " +
+        "SELECT * FROM Bill WHERE is_recurring = 0 AND is_deleted = 0 " +
+            "AND (timestamp < :cursorTime OR (timestamp = :cursorTime AND id < :cursorId)) " +
             "ORDER BY timestamp DESC, id DESC LIMIT :limit",
     )
     suspend fun pageBefore(cursorTime: Long, cursorId: Long, limit: Int): List<LedgerEntry>
 
-    @Query("SELECT COUNT(*) FROM Bill WHERE is_recurring = 0")
+    @Query("SELECT COUNT(*) FROM Bill WHERE is_recurring = 0 AND is_deleted = 0")
     fun observeCount(): Flow<Int>
 
     @Query(
         "SELECT COALESCE(SUM(amount), 0.0) FROM Bill " +
-            "WHERE type = 'expense' AND is_recurring = 0 AND is_transfer = 0 " +
+            "WHERE type = 'expense' AND is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND timestamp >= :start AND timestamp < :end",
     )
     fun observeExpense(start: Long, end: Long): Flow<Double>
 
     @Query(
         "SELECT COALESCE(SUM(amount), 0.0) FROM Bill " +
-            "WHERE type == 'income' AND is_recurring = 0 AND is_transfer = 0 " +
+            "WHERE type == 'income' AND is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND timestamp >= :start AND timestamp < :end",
     )
     fun observeIncome(start: Long, end: Long): Flow<Double>
@@ -182,7 +194,7 @@ interface LedgerDao {
             "THEN amount END), 0.0) AS exp_amount, " +
             "COALESCE(SUM(CASE WHEN timestamp >= :cs AND timestamp < :ce AND type = 'income' " +
             "THEN amount END), 0.0) AS inc_amount " +
-            "FROM Bill WHERE is_recurring = 0 AND is_transfer = 0 " +
+            "FROM Bill WHERE is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND timestamp >= :outerStart AND timestamp < :outerEnd",
     )
     fun observeTotals(
@@ -196,7 +208,7 @@ interface LedgerDao {
         "SELECT strftime(:format, timestamp / 1000, 'unixepoch', 'localtime') AS bucket, " +
             "COALESCE(SUM(amount), 0.0) AS total FROM Bill " +
             "WHERE ((:income = 1 AND type = 'income') OR (:income = 0 AND type = 'expense')) " +
-            "AND is_recurring = 0 AND is_transfer = 0 " +
+            "AND is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND timestamp >= :start AND timestamp < :end GROUP BY bucket ORDER BY bucket",
     )
     fun observeBuckets(format: String, start: Long, end: Long, income: Int): Flow<List<Bucket>>
@@ -213,18 +225,22 @@ interface LedgerDao {
     suspend fun moveSubCategoryBills(type: String, category: String, source: String, target: String?): Int
 
     /** 重命名用户主分类时同步历史账单和周期模板。 */
-    @Query("UPDATE Bill SET category = :target WHERE type = :type AND category = :source")
+    @Query("UPDATE Bill SET category = :target, " +
+        "updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000 " +
+        "WHERE type = :type AND category = :source AND is_deleted = 0")
     suspend fun movePrimaryCategoryBills(type: String, source: String, target: String): Int
 
     /** 删除用户主分类时迁移到系统兜底分类，原用户子分类无法沿用，清空子分类。 */
-    @Query("UPDATE Bill SET category = :target, sub_category = NULL WHERE type = :type AND category = :source")
+    @Query("UPDATE Bill SET category = :target, sub_category = NULL, " +
+        "updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000 " +
+        "WHERE type = :type AND category = :source AND is_deleted = 0")
     suspend fun movePrimaryCategoryToFallbackBills(type: String, source: String, target: String): Int
 
     // ---- 一次性聚合：给桌面小部件与提醒用，避免把全表读进内存再 filter/sum ----
 
     @Query(
         "SELECT COALESCE(SUM(amount), 0.0) FROM Bill " +
-            "WHERE type = 'expense' AND is_recurring = 0 AND is_transfer = 0 " +
+            "WHERE type = 'expense' AND is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND timestamp >= :start AND timestamp < :end",
     )
     suspend fun sumExpenseOnce(start: Long, end: Long): Double
@@ -233,30 +249,26 @@ interface LedgerDao {
     @Query(
         "SELECT strftime('%Y-%m-%d', timestamp / 1000, 'unixepoch', 'localtime') AS day, " +
             "COALESCE(SUM(amount), 0.0) AS total FROM Bill WHERE type = 'expense' " +
-            "AND is_recurring = 0 AND is_transfer = 0 " +
+            "AND is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND timestamp >= :start AND timestamp < :end GROUP BY day ORDER BY day",
     )
     suspend fun sumExpenseByDayOnce(start: Long, end: Long): List<DayAmount>
 
     @Query(
         "SELECT COALESCE(SUM(amount), 0.0) FROM Bill " +
-            "WHERE type == 'income' AND is_recurring = 0 AND is_transfer = 0 " +
+            "WHERE type == 'income' AND is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND timestamp >= :start AND timestamp < :end",
     )
     suspend fun sumIncomeOnce(start: Long, end: Long): Double
 
     @Query(
-        "SELECT COUNT(*) FROM Bill WHERE is_recurring = 0 AND is_transfer = 0 " +
+        "SELECT COUNT(*) FROM Bill WHERE is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
             "AND timestamp >= :start AND timestamp < :end",
     )
     suspend fun countRange(start: Long, end: Long): Int
 
-    /** 全表（含周期模板）：仅供备份使用，恢复时模板要一起带走。 */
-    @Query("SELECT * FROM Bill ORDER BY timestamp DESC, id DESC")
-    suspend fun getAllOnce(): List<LedgerEntry>
-
-    /** 只取真实账单（排除周期模板）：供 CSV/XLSX 导出，模板不是交易。 */
-    @Query("SELECT * FROM Bill WHERE is_recurring = 0 ORDER BY timestamp DESC, id DESC")
+    /** 只取未删除的真实账单（排除周期模板）：供 CSV/XLSX 导出，模板不是交易。 */
+    @Query("SELECT * FROM Bill WHERE is_recurring = 0 AND is_deleted = 0 ORDER BY timestamp DESC, id DESC")
     suspend fun getAllOnceReal(): List<LedgerEntry>
 
     /**
@@ -269,7 +281,7 @@ interface LedgerDao {
     @Query(
         """
         SELECT * FROM Bill
-        WHERE is_recurring = 0
+        WHERE is_recurring = 0 AND is_deleted = 0
           AND amount BETWEEN :minAmount AND :maxAmount
           AND timestamp >= :start AND timestamp < :end
           AND (:type = '' OR type = :type)
@@ -318,7 +330,7 @@ interface LedgerDao {
     @Query(
         """
         SELECT COUNT(*) FROM Bill
-        WHERE is_recurring = 0
+        WHERE is_recurring = 0 AND is_deleted = 0
           AND amount BETWEEN :minAmount AND :maxAmount
           AND timestamp >= :start AND timestamp < :end
           AND (:type = '' OR type = :type)
@@ -342,27 +354,11 @@ interface LedgerDao {
         keyword: String,
     ): Int
 
-    @Query("SELECT external_id, time_text, amount, type, timestamp FROM Bill")
+    @Query("SELECT external_id, time_text, amount, type, timestamp FROM Bill WHERE is_deleted = 0")
     suspend fun importRows(): List<ImportRow>
 
-    /**
-     * 导入查重的候选集：同收支、金额在 ±0.005 内、时间落在窗口里的实账。
-     *
-     * 只回候选、判定留给 [com.eta.autoledger.data.ImportDedup] —— 商户名相似度、
-     * 备注谁更详细这些判断 SQL 表达不了，塞进 SQL 只会变成一条谁都不敢改的巨型 CASE。
-     */
-    @Query(
-        "SELECT * FROM Bill WHERE is_recurring = 0 AND type = :type " +
-            "AND amount BETWEEN :amountLow AND :amountHigh " +
-            "AND timestamp BETWEEN :since AND :until ORDER BY timestamp ASC",
-    )
-    suspend fun nearbySameAmount(
-        type: String,
-        amountLow: Double,
-        amountHigh: Double,
-        since: Long,
-        until: Long,
-    ): List<LedgerEntry>
+    @Query(LedgerDaoSql.IMPORT_DEDUP_CANDIDATES)
+    suspend fun importDedupCandidates(since: Long, until: Long): List<LedgerEntry>
 
     @Query(LedgerDaoSql.TIMED_MERGE_CANDIDATES)
     suspend fun timedMergeCandidates(
@@ -383,7 +379,7 @@ interface LedgerDao {
     @Update
     suspend fun update(entry: LedgerEntry)
 
-    @Query("SELECT * FROM Bill WHERE timestamp = 0")
+    @Query("SELECT * FROM Bill WHERE timestamp = 0 AND is_deleted = 0")
     suspend fun getMissingTimestamp(): List<LedgerEntry>
 
     @Query(LedgerDaoSql.TRANSFER_PAIR_CANDIDATES)
@@ -396,14 +392,20 @@ interface LedgerDao {
         centerTime: Long,
     ): List<LedgerEntry>
 
-    @Query("SELECT * FROM Bill WHERE id = :id")
+    @Query("SELECT * FROM Bill WHERE id = :id AND is_deleted = 0")
     suspend fun getById(id: Long): LedgerEntry?
 
+    @Query("SELECT * FROM Bill WHERE id = :id")
+    suspend fun getByIdIncludingDeleted(id: Long): LedgerEntry?
+
+    @Query("SELECT * FROM Bill WHERE external_id = :externalId LIMIT 1")
+    suspend fun getByExternalIdIncludingDeleted(externalId: String): LedgerEntry?
+
     /** 按外部单号取主键；Live Updates 流程卡用它定位刚入库的账单。 */
-    @Query("SELECT id FROM Bill WHERE external_id = :externalId LIMIT 1")
+    @Query("SELECT id FROM Bill WHERE external_id = :externalId AND is_deleted = 0 LIMIT 1")
     suspend fun getIdByExternalId(externalId: String): Long?
 
-    @Query("SELECT * FROM Bill WHERE transfer_pair_id = :pairId ORDER BY id ASC")
+    @Query("SELECT * FROM Bill WHERE transfer_pair_id = :pairId AND is_deleted = 0 ORDER BY id ASC")
     suspend fun getTransferPair(pairId: String): List<LedgerEntry>
 
     @Query(LedgerDaoSql.CLAIM_TRANSFER_PAIR)
@@ -446,8 +448,9 @@ interface LedgerDao {
     @Transaction
     suspend fun deleteEntryPreservingTransferSnapshot(id: Long): LedgerEntry? {
         val entry = getById(id) ?: return null
+        val now = System.currentTimeMillis()
         entry.transferPairId?.let { releaseTransferPair(it) }
-        deleteById(id)
+        softDeleteById(id, now)
         return entry
     }
 
@@ -465,22 +468,29 @@ interface LedgerDao {
     @Transaction
     suspend fun releaseTransferPairAtomically(pairId: String): Int = releaseTransferPair(pairId)
 
-    @Query("UPDATE Bill SET timestamp = :millis WHERE id = :id")
-    suspend fun setTimestamp(id: Long, millis: Long)
+    @Query("UPDATE Bill SET timestamp = :millis, updated_at = :updatedAt WHERE id = :id AND is_deleted = 0")
+    suspend fun setTimestamp(id: Long, millis: Long, updatedAt: Long)
 
-    @Query("DELETE FROM Bill WHERE id = :id")
-    suspend fun deleteById(id: Long)
+    @Query("UPDATE Bill SET is_deleted = 1, updated_at = :updatedAt WHERE id = :id AND is_deleted = 0")
+    suspend fun softDeleteById(id: Long, updatedAt: Long)
 
-    @Query("DELETE FROM Bill WHERE external_id = :externalId")
-    suspend fun deleteByExternalId(externalId: String): Int
+    @Query("UPDATE Bill SET is_deleted = 1, updated_at = :updatedAt WHERE external_id = :externalId AND is_deleted = 0")
+    suspend fun deleteByExternalId(externalId: String, updatedAt: Long): Int
 
-    @Query("DELETE FROM Bill")
-    suspend fun clear()
+    @Query("DELETE FROM Bill WHERE is_deleted = 1 AND updated_at < :cutoff")
+    suspend fun purgeDeletedBefore(cutoff: Long): Int
+
+    @Query("SELECT * FROM Bill ORDER BY timestamp DESC, id DESC")
+    suspend fun getAllIncludingDeleted(): List<LedgerEntry>
+
+    /** 清空入口也走墓碑，确保下一次 WebDAV 同步能够把删除传播到其他设备。 */
+    @Query("UPDATE Bill SET is_deleted = 1, updated_at = :updatedAt WHERE is_deleted = 0")
+    suspend fun softDeleteAll(updatedAt: Long): Int
 
     // ── 周期记账 ────────────────────────────────────────────────────────
 
     /** 所有模板（isRecurring = true）。模板数量是个位数，全表扫可接受。 */
-    @Query("SELECT * FROM Bill WHERE is_recurring = 1 ORDER BY id ASC")
+    @Query("SELECT * FROM Bill WHERE is_recurring = 1 AND is_deleted = 0 ORDER BY id ASC")
     suspend fun recurringTemplates(): List<LedgerEntry>
 
 }

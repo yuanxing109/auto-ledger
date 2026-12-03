@@ -138,9 +138,10 @@ storeType=PKCS12
 
 - 网络、数据库、文件和图片处理必须离开主线程。
 - Compose 侧用 `rememberCoroutineScope ` 或 ViewModel 协程。
-- `LedgerRepository.addAutoParsed()` 已经管理自动解析互斥。
-- 转账状态变更必须使用现有事务和互斥锁。
-- 不改变 `autoParsedMutex -> transferMutex` 的获取顺序。
+- 普通业务写入和 WebDAV 合并统一经过 `LedgerSyncGate`。
+- 转账状态变更必须在事务内执行，并且不能绕过统一写锁。
+- 导入预览确认后的更新、插入和转账校验必须在同一个 Room 事务内完成。
+- WebDAV 下载可以在锁外进行，本地合并、上传和墓碑清理必须在锁内完成。
 
 ## 7. 代码规范
 

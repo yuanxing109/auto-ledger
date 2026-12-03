@@ -240,7 +240,7 @@ class AppPrefs private constructor(context: Context) {
         set(value) { davPassState = value; writeSecret("dav_pass", value) }
 
     private var davAutoState by mutableStateOf(prefs.getBoolean("dav_auto", false))
-    /** 是否每天定时备份。 */
+    /** 是否每天定时双向同步。 */
     var davAuto: Boolean
         get() = davAutoState
         set(value) { davAutoState = value; prefs.edit { putBoolean("dav_auto", value) } }

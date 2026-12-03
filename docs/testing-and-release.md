@@ -4,7 +4,7 @@
 
 单元测试使用 JUnit 4 和纯 JVM 依赖。Android 类型依赖通过 `unitTests.isReturnDefaultValues = true` 与纯规则抽取隔离。
 
-2026-11-27 文档基线的单元测试结果为 215 条通过、0 失败、0 错误。新增逻辑应补充针对性测试，避免只依赖手工验证。
+2026-12-03 文档基线的单元测试结果为 385 条通过、0 失败、0 错误。新增逻辑应补充针对性测试，避免只依赖手工验证。
 
 ## 2. 核心测试域
 
@@ -23,8 +23,14 @@
 | `LedgerMigrationV4Test` | v3 -> v4 纯 SQL 迁移 |
 | `LedgerMigrationV5Test` | 子分类迁移 |
 | `LedgerMigrationV6Test` | 转账字段迁移 |
+| `LedgerMigrationV8Test` | 同步字段、稳定外部 ID 和索引迁移 |
+| `WebDavSyncManagerMergeTest` | 本地/云端并集、时间戳胜出和删除墓碑冲突 |
+| `WebDavClientTest` | WebDAV 目录、下载、ETag 条件上传和 412 冲突 |
 | `CsvImporterTest` | 微信、支付宝和通用 CSV |
 | `ImportSafetyTest` | 导入去重、AI 多笔和安全边界 |
+| `ImportBatchTest` | 全局处理策略、单项覆盖和原子批量计划 |
+| `ImportCandidateQueryTest` | 单次时间窗候选查询与软删除、周期模板过滤 |
+| `ExportWindowTest` | 导出结束日左闭右开边界 |
 | `AiClientTest` | Markdown、废话、数组、对象和多代码块 |
 | `AiQuickEntryHelperTest` | 文本 AI 字段兼容 |
 | `ReportShareExportTest` | GraphicsLayer 非空截图与 FileProvider URI 可读性 |
@@ -105,8 +111,8 @@ bash tools/check-ui-consistency.sh
 `app/build.gradle.kts` 当前默认值：
 
 ```kotlin
-val defaultVersionCode = 1306
-val defaultVersionName = "1.3.6"
+val defaultVersionCode = 1307
+val defaultVersionName = "1.3.7"
 ```
 
 CI 规则：
@@ -122,8 +128,8 @@ Release 由 `softprops/action-gh-release@v2` 创建或更新：
 
 - APK 直接作为 Release Asset。
 - 不使用 ZIP 包装。
-- 普通 `main` 构建的默认版本名为 `1.3.6`。
-- `v1.3.6` 的标题为 `AutoLedger v1.3.6`。
+- 普通 `main` 构建的默认版本名为 `1.3.7`。
+- `v1.3.7` 的标题为 `AutoLedger v1.3.7`。
 - Tag 构建使用真实 Tag。
 - Release Notes 自动生成。
 
@@ -168,5 +174,5 @@ R1 至 R3 违规必须修复。R4 至 R7 警告需要判断是否为本轮新增
 - `main` 是否真的收到 push。
 - Workflow 是否被并发取消。
 - 构建是否在测试或门禁步骤失败。
-- Release Tag 是否仍为 `v1.3.6`。
+- Release Tag 是否仍为 `v1.3.7`。
 - `contents: write` 权限是否被仓库策略覆盖。

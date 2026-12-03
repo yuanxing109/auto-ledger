@@ -153,7 +153,10 @@ object CsvImporter {
     }
 
     /** 只解析不入库：导入预览要先看清单，再由用户决定写哪些。 */
-    fun parse(raw: String): List<LedgerEntry> {
+    fun parse(
+        raw: String,
+        onRowProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<LedgerEntry> {
         val text = raw.trim('\uFEFF')
         if (text.isBlank()) return emptyList()
 
@@ -165,18 +168,20 @@ object CsvImporter {
         val columns = inferColumnSemantics(records, layout)
         val timeColumnIndexes = columns.timeIndexes
         val nonAmountColumnIndexes = inferNonAmountColumnIndexes(records, layout)
-        records.drop(layout.firstDataIndex).forEach { record ->
+        val dataRecords = records.drop(layout.firstDataIndex)
+        dataRecords.forEachIndexed { index, record ->
+            onRowProgress(index, dataRecords.size)
             val cells = record.cells
             val populatedCells = cells.filter { it.isNotBlank() }
-            if (populatedCells.isEmpty()) return@forEach
+            if (populatedCells.isEmpty()) return@forEachIndexed
             val line = populatedCells.joinToString(" ")
             if (line.contains("--------") || cells.any { it.contains("不计收支") || it.contains("中性") }) {
-                return@forEach
+                return@forEachIndexed
             }
-            if (cells.any(::isRejectedStatus)) return@forEach
+            if (cells.any(::isRejectedStatus)) return@forEachIndexed
 
             // 时间必须来自这一条记录本身。缺少时间时宁可跳过，也不使用导入时的当前时间。
-            val time = parseRowTime(cells, line, timeColumnIndexes) ?: return@forEach
+            val time = parseRowTime(cells, line, timeColumnIndexes) ?: return@forEachIndexed
             val amountSearchLine = time.cellIndex
                 ?.takeIf { populatedCells.size > 1 }
                 ?.let { index -> line.replace(cells[index], " ") }
@@ -200,12 +205,12 @@ object CsvImporter {
             val amount = if (columns.amountIndex != null) {
                 cells.getOrNull(columns.amountIndex)
                     ?.let(::parseStrictAmountCell)
-                    ?: return@forEach
+                    ?: return@forEachIndexed
             } else {
                 naturalEngineBill?.amount
                     ?: parseAmountFromCells(cells, time.cellIndex, nonAmountColumnIndexes)
                     ?: parseAmountFromLine(amountSearchLine)
-                    ?: return@forEach
+                    ?: return@forEachIndexed
             }
             val engineBill = naturalEngineBill ?: NotificationRules.parseImportedRow(
                 buildEngineText(line, amount, heuristicDirection),
@@ -215,7 +220,7 @@ object CsvImporter {
             val type = explicitDirection
                 ?: engineBill?.type
                 ?: heuristicDirection
-                ?: return@forEach
+                ?: return@forEachIndexed
             val category = parseCategory(profile, cells, columns, engineBill, line, type)
             val subCategory = columns.subCategoryIndex
                 ?.let { cells.getOrNull(it) }
@@ -243,6 +248,7 @@ object CsvImporter {
                 noteOrigin = NoteOrigin.MANUAL,
             )
         }
+        onRowProgress(dataRecords.size, dataRecords.size)
         return result
     }
 
@@ -250,9 +256,12 @@ object CsvImporter {
     suspend fun import(context: Context, raw: String): Int =
         LedgerRepository.addImported(context, parse(raw))
 
-    fun export(entries: List<LedgerEntry>): String = buildString {
+    fun export(
+        entries: List<LedgerEntry>,
+        onRowProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+    ): String = buildString {
         appendLine("id,type,category,subCategory,amount,time,note,source")
-        entries.forEach { entry ->
+        entries.forEachIndexed { index, entry ->
             appendLine(
                 listOf(
                     entry.id,
@@ -265,6 +274,7 @@ object CsvImporter {
                     escapeCsv(entry.source),
                 ).joinToString(","),
             )
+            onRowProgress(index + 1, entries.size)
         }
     }
 

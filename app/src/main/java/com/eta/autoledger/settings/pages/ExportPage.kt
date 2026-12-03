@@ -3,6 +3,7 @@ package com.eta.autoledger.settings
 import android.Manifest
 import com.eta.autoledger.ui.theme.OilTheme
 import com.eta.autoledger.ui.components.OilButton
+import com.eta.autoledger.ui.components.OilProgressBar
 import com.eta.autoledger.ui.components.OilText
 import com.eta.autoledger.ui.window.LocalSnackbar
 import android.app.DatePickerDialog
@@ -28,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +37,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -86,6 +92,37 @@ internal enum class ExportRange(val label: String) {
     }
 }
 
+internal data class ExportWindow(
+    val startInclusive: Long,
+    val endExclusive: Long,
+)
+
+internal fun exportWindow(startDate: String, endDate: String): ExportWindow? {
+    val start = LedgerRepository.parseTime("$startDate 00:00")?.timeInMillis ?: return null
+    val endStart = LedgerRepository.parseTime("$endDate 00:00")?.timeInMillis ?: return null
+    val endExclusive = Calendar.getInstance().apply {
+        timeInMillis = endStart
+        add(Calendar.DAY_OF_YEAR, 1)
+    }.timeInMillis
+    if (endExclusive <= start) return null
+    return ExportWindow(start, endExclusive)
+}
+
+private enum class ExportStage(val label: String) {
+    LOADING("正在读取账目"),
+    BUILDING("正在生成账单文件"),
+    WRITING("正在写入系统下载目录"),
+}
+
+private data class ExportUiProgress(
+    val running: Boolean = false,
+    val stage: ExportStage? = null,
+    val current: Int = 0,
+    val total: Int = 0,
+    val progress: Float = 0f,
+    val indeterminate: Boolean = false,
+)
+
 @Composable
 internal fun ExportPage() {
     val context = LocalContext.current
@@ -97,24 +134,36 @@ internal fun ExportPage() {
         AppDateFormats.format(cal, AppDateFormats.date)
     }
     val today = remember { AppDateFormats.format(System.currentTimeMillis(), AppDateFormats.date) }
-    var start by remember { mutableStateOf(monthStart) }
-    var end by remember { mutableStateOf(today) }
+    var start by rememberSaveable { mutableStateOf(monthStart) }
+    var end by rememberSaveable { mutableStateOf(today) }
     // 导出范围：先选范围自动填日期，用户仍可再手动微调
-    var range by remember { mutableStateOf(ExportRange.THIS_MONTH) }
-    var format by remember { mutableStateOf(ExportFormat.Csv) }
-    var working by remember { mutableStateOf(false) }
+    var range by rememberSaveable { mutableStateOf(ExportRange.THIS_MONTH) }
+    var format by rememberSaveable { mutableStateOf(ExportFormat.Csv) }
+    val progressState = remember { MutableStateFlow(ExportUiProgress()) }
+    val exportProgress by progressState.collectAsStateWithLifecycle()
+    val working = exportProgress.running
+    val lastBuildPercent = remember { intArrayOf(-1) }
 
     fun performExport() {
         if (working) return
         val targetFormat = format
         val exportStart = start
         val exportEnd = end
-        working = true
+        val window = exportWindow(exportStart, exportEnd)
+        if (window == null) {
+            scope.launch { snackbar.show("开始日期必须早于结束日期") }
+            return
+        }
+        progressState.value = ExportUiProgress(
+            running = true,
+            stage = ExportStage.LOADING,
+            progress = 0.08f,
+            indeterminate = true,
+        )
+        lastBuildPercent[0] = -1
         scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching<Int?> {
-                    val from = LedgerRepository.parseTime("$exportStart 00:00")?.timeInMillis ?: 0L
-                    val to = LedgerRepository.parseTime("$exportEnd 23:59")?.timeInMillis ?: Long.MAX_VALUE
+            try {
+                val outcome = withContext(Dispatchers.IO) {
                     val entries = LedgerRepository.load(context)
                         .filter { entry ->
                             val stamp = if (entry.timeMillis > 0) {
@@ -122,12 +171,58 @@ internal fun ExportPage() {
                             } else {
                                 LedgerRepository.parseTime(entry.time)?.timeInMillis ?: 0L
                             }
-                            stamp in from..to
+                            stamp >= window.startInclusive && stamp < window.endExclusive
                         }
                         .sortedByDescending { it.timeMillis }
                     if (entries.isEmpty()) {
                         null
                     } else {
+                        progressState.value = ExportUiProgress(
+                            running = true,
+                            stage = ExportStage.BUILDING,
+                            current = 0,
+                            total = entries.size,
+                            progress = 0.18f,
+                        )
+                        val payload = if (targetFormat == ExportFormat.Csv) {
+                            val csv = CsvImporter.export(entries) { processed, total ->
+                                val overall = 0.18f + 0.68f * (processed.toFloat() / total.coerceAtLeast(1))
+                                val percent = (overall * 100).toInt()
+                                if (percent != lastBuildPercent[0]) {
+                                    lastBuildPercent[0] = percent
+                                    progressState.update {
+                                        it.copy(
+                                            current = processed,
+                                            total = total,
+                                            progress = overall,
+                                        )
+                                    }
+                                }
+                            }
+                            byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+                                csv.toByteArray(Charsets.UTF_8)
+                        } else {
+                            XlsxExporter.build(entries) { processed, total ->
+                                val overall = 0.18f + 0.68f * (processed.toFloat() / total.coerceAtLeast(1))
+                                val percent = (overall * 100).toInt()
+                                if (percent != lastBuildPercent[0]) {
+                                    lastBuildPercent[0] = percent
+                                    progressState.update {
+                                        it.copy(
+                                            current = processed,
+                                            total = total,
+                                            progress = overall,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        progressState.value = ExportUiProgress(
+                            running = true,
+                            stage = ExportStage.WRITING,
+                            progress = 0.94f,
+                            indeterminate = true,
+                        )
                         val fileStamp = AppDateFormats.format(
                             System.currentTimeMillis(),
                             AppDateFormats.fileStamp,
@@ -138,26 +233,22 @@ internal fun ExportPage() {
                             extension = targetFormat.extension,
                             mimeType = targetFormat.mime,
                         ) { output ->
-                            if (targetFormat == ExportFormat.Csv) {
-                                output.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-                                output.write(CsvImporter.export(entries).toByteArray(Charsets.UTF_8))
-                            } else {
-                                output.write(XlsxExporter.build(entries))
-                            }
+                            output.write(payload)
                         }
                         entries.size
                     }
                 }
-            }
-            working = false
-            outcome.onSuccess { count ->
-                if (count == null) {
+                if (outcome == null) {
                     snackbar.show("该时间段没有账单")
                 } else {
                     snackbar.show("文件已导出至 ${PublicExportStore.DIRECTORY_DISPLAY_PATH} 目录")
                 }
-            }.onFailure { error ->
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 snackbar.showLong("导出失败：${error.message ?: error.javaClass.simpleName}")
+            } finally {
+                progressState.value = ExportUiProgress()
             }
         }
     }
@@ -230,9 +321,17 @@ internal fun ExportPage() {
         }
 
         OilSettingsGroup {
-            OilSettingsRow(title = "开始时间", summary = start.ifEmpty { "请选择" }, onClick = { pickDate { start = it } })
+            OilSettingsRow(
+                title = "开始时间",
+                summary = start.ifEmpty { "请选择" },
+                onClick = { pickDate { start = it; range = ExportRange.CUSTOM } },
+            )
             OilSettingsDivider()
-            OilSettingsRow(title = "结束时间", summary = end.ifEmpty { "请选择" }, onClick = { pickDate { end = it } })
+            OilSettingsRow(
+                title = "结束时间",
+                summary = end.ifEmpty { "请选择" },
+                onClick = { pickDate { end = it; range = ExportRange.CUSTOM } },
+            )
         }
         OilSettingsGroup {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -273,6 +372,28 @@ internal fun ExportPage() {
                             )
                         }
                     }
+                }
+            }
+        }
+        if (exportProgress.running) {
+            OilSettingsGroup {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    OilText(
+                        text = when (exportProgress.stage) {
+                            ExportStage.LOADING -> "正在读取账目"
+                            ExportStage.BUILDING -> "正在生成账单文件 ${exportProgress.current} / ${exportProgress.total}"
+                            ExportStage.WRITING -> "正在写入系统下载目录"
+                            null -> "正在导出"
+                        },
+                        style = OilTheme.typography.bodyStrong,
+                        color = OilTheme.colors.ink,
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    OilProgressBar(
+                        progress = exportProgress.progress,
+                        indeterminate = exportProgress.indeterminate,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }

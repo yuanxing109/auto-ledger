@@ -116,22 +116,24 @@
 
 结果通知使用固定 ID。新的识别会覆盖尚未确认的旧结果。
 
-## 9. WebDAV 备份失败
+## 9. WebDAV 同步失败
 
 检查：
 
 - 地址是否以可访问的 WebDAV 目录结尾。
 - 用户名和密码是否为应用专用密码。
 - release 连接是否使用 HTTPS。
-- 服务端是否允许 `PUT`、`PROPFIND`、`MKCOL` 和 `DELETE`。
+- 服务端是否允许 `GET`、`PUT`、`PROPFIND`、`MKCOL` 和 `DELETE`。
 - 云端目录是否可写。
+- 下载响应是否返回 `ETag`；缺失时应用会拒绝无条件的双向覆盖。
+- 服务端是否正确支持 `If-Match`、`If-None-Match` 并返回 `412`。
 
-备份文件名：
+同步文件名：
 
-- `autoledger-backup.json`
-- `autoledger-backup-yyyyMMdd.json`
+- `autoledger-data.json`
+- 旧文件 `autoledger-backup.json` 仅用于首次兼容读取。
 
-自动备份最短间隔为 20 小时，保留最近 7 份日备。
+自动同步最短间隔为 20 小时。条件上传发生 `412` 时应用会重新下载并最多重试 3 次。
 
 ## 10. 报表金额与列表笔数不一致
 

@@ -43,6 +43,17 @@ internal object LedgerSchema {
             NoteOrigin.legacyAutoSources.joinToString { "'$it'" } + ")",
     )
 
+    /** v7 → v8：跨设备同步时间戳、软删除和稳定外部 ID。 */
+    val V8_ADD_SYNC_FIELDS: List<String> = listOf(
+        "ALTER TABLE Bill ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE Bill ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0",
+        "UPDATE Bill SET updated_at = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE updated_at = 0",
+        "UPDATE Bill SET external_id = 'legacy-' || lower(hex(randomblob(16))) " +
+            "WHERE external_id IS NULL OR TRIM(external_id) = ''",
+        "CREATE INDEX IF NOT EXISTS index_Bill_updated_at ON Bill(updated_at)",
+        "CREATE INDEX IF NOT EXISTS index_Bill_is_deleted_timestamp ON Bill(is_deleted, timestamp)",
+    )
+
     /**
      * v4 新增的两张表。
      *

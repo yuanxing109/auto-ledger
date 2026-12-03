@@ -7,6 +7,7 @@ import com.eta.autoledger.ui.components.OilIconButton
 import com.eta.autoledger.ui.components.OilScaffold
 import com.eta.autoledger.ui.components.OilButton
 import com.eta.autoledger.ui.components.OilButtonVariant
+import com.eta.autoledger.ui.components.OilProgressBar
 import com.eta.autoledger.ui.OilIcons
 import com.eta.autoledger.ui.OilIcon
 import androidx.core.content.edit
@@ -94,6 +95,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -105,6 +107,7 @@ import com.eta.autoledger.data.ImportDedup
 import com.eta.autoledger.data.CsvImporter
 import com.eta.autoledger.data.XlsxImporter
 import com.eta.autoledger.data.LedgerRepository
+import com.eta.autoledger.data.WebDavSyncManager
 import com.eta.autoledger.network.AiClient
 import com.eta.autoledger.reminder.ReminderScheduler
 import com.eta.autoledger.service.LedgerNotificationListener
@@ -395,11 +398,11 @@ private fun DataBackupPage(onOpen: (SettingsPage) -> Unit) {
         OilSettingsGroup {
             OilSettingsRow(
                 title = "云备份",
-                summary = "备份到 WebDAV（坚果云 / 群晖等），换机可恢复",
+                summary = "WebDAV 多设备双向同步（坚果云 / 群晖等）",
                 onClick = { onOpen(SettingsPage.Backup) },
             )
         }
-        OilHintText("导入用于把别的 App 的账单搬进来；云备份用于换机和防丢。")
+        OilHintText("导入用于把别的 App 的账单搬进来；云备份页用于多设备同步和防丢。")
         OilSettingsGroup {
             OilSettingsRow(
                 title = "清空记账数据",
@@ -583,14 +586,14 @@ private fun AboutPage() {
             OilSettingsDivider()
             OilInfoRow("AI 识图", "仅发送到你配置的模型服务商")
             OilSettingsDivider()
-            OilInfoRow("WebDAV 备份", "仅发送到你填写的网盘")
+            OilInfoRow("WebDAV 同步", "仅发送到你填写的网盘")
             OilSettingsDivider()
             OilInfoRow("检查更新", "仅访问 GitHub Releases")
         }
         OilSettingsGroup {
             OilSettingsRow(
                 title = "删除应用前先备份",
-                summary = "卸载或清除应用数据会删除本机账目，建议先导出或完成云备份。",
+                summary = "卸载或清除应用数据会删除本机账目，建议先导出或完成云同步。",
                 danger = true,
             )
         }
@@ -1058,143 +1061,6 @@ private fun StartDayPickerDialog(
     }
 }
 
-@Composable
-private fun ImportPage() {
-    val snackbar = LocalSnackbar.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    // 教程卡：原本 3 个 onClick 都是空实现（点了没反应）。改为弹出说明对话框。
-    var guideFor by remember { mutableStateOf<String?>(null) }
-    var importPlan by remember { mutableStateOf<ImportDedup.Plan?>(null) }
-    var importing by remember { mutableStateOf(false) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch { snackbar.show("正在解析，请稍候…") }
-            scope.launch {
-                // 解析任意用户文件，畸形 CSV/XLSX/编码异常都可能抛异常，必须兜住否则直接崩溃
-                val parsed = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val mime = context.contentResolver.getType(uri).orEmpty()
-                        val name = uri.lastPathSegment.orEmpty()
-                        val entries = if (mime.contains("spreadsheetml") || name.endsWith(".xlsx", true)) {
-                            XlsxImporter.parse(context, uri)
-                        } else {
-                            // 必须读原始字节再判编码：支付宝账单常见 GBK，
-                            // 按 UTF-8 硬读会让中文表头全变乱码，解析器随即错位。
-                            val bytes = context.contentResolver.openInputStream(uri)
-                                ?.use { it.readBytes() } ?: ByteArray(0)
-                            CsvImporter.parse(CsvImporter.decode(bytes))
-                        }
-                        // 本地启发式 + 可选 AI 判重：解析完先出预览，不直接写库
-                        ImportDedup.plan(context, entries, aiCheck = true)
-                    }
-                }
-                parsed.onSuccess { value ->
-                    if (value.isEmpty) {
-                        snackbar.showLong("这个文件里没有解析到账目，确认导出的是账单明细吗？")
-                    } else {
-                        importPlan = value
-                    }
-                }.onFailure { e ->
-                    scope.launch { snackbar.showLong("导入失败：文件格式无法识别（${e.message ?: "解析错误"}）") }
-                }
-            }
-        }
-    }
-    val currentPlan = importPlan
-    if (currentPlan != null) {
-        ImportPreviewDialog(
-            show = true,
-            plan = currentPlan,
-            busy = importing,
-            onDismiss = { if (!importing) importPlan = null },
-            onCommit = { decisions ->
-                importing = true
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching { ImportDedup.commit(context, currentPlan, decisions) }
-                    }
-                    importing = false
-                    importPlan = null
-                    result.onSuccess { r ->
-                        val extra = buildString {
-                            if (r.merged > 0) append("，合并 ").append(r.merged).append(" 笔")
-                            if (r.skipped > 0) append("，跳过 ").append(r.skipped).append(" 笔")
-                        }
-                        snackbar.show("导入完成：新增 " + r.added + " 笔" + extra)
-                    }.onFailure { e ->
-                        snackbar.showLong("写入失败：" + (e.message ?: "数据库异常"))
-                    }
-                }
-            },
-        )
-    }
-    OilSettingsPageColumn {
-        OilHintText("支持导入 Excel / CSV 格式，推荐单次 1MB 以内。")
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ImportPlatformCard("微信", "账单导入教程", Modifier.weight(1f)) {
-                guideFor = "微信"
-            }
-            ImportPlatformCard("支付宝", "账单导入教程", Modifier.weight(1f)) {
-                guideFor = "支付宝"
-            }
-            ImportPlatformCard("其他平台", "通用导入教程", Modifier.weight(1f)) {
-                guideFor = "其他平台"
-            }
-        }
-        OilButton(
-            text = "本地文件导入",
-            onClick = { launcher.launch(arrayOf("*/*")) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OilExpandableHint(
-            title = "导入前准备",
-            text = "先从微信、支付宝或银行 App 导出 CSV 或 Excel 账单，再回到这里选择本地文件。导入会先展示预览，确认后再写入账目。",
-        )
-    }
-
-    // 教程卡说明对话框：给出可执行的导出路径，而不是一句空提示。
-    // 常驻组合、只切 show：外面用 guideFor?.let { } 包起来的话，一点「知道了」组件就被移出组合，
-    // OilDialog 接管的退场动画播不出来。关闭后 guideFor 置 null，这里留住最后一次的平台名。
-    var lastGuideFor by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(guideFor) { if (guideFor != null) lastGuideFor = guideFor }
-    lastGuideFor?.let { platform ->
-        val steps = when (platform) {
-            "微信" -> "微信 → 我 → 服务 → 钱包 → 账单 → 右上角「常见问题」→「下载账单」→ 选「用于个人对账」→ 填邮箱收 CSV"
-            "支付宝" -> "支付宝 → 我的 → 账单 → 右上角「⋯」→「开具交易流水证明」→ 选「用于个人对账」→ 填邮箱收 CSV"
-            else -> "各银行/电商 App 一般在「我的 → 账单 / 订单」里提供导出或邮件发送 CSV/Excel；" +
-                    "也可以在对应 App 内搜索「账单导出」查看官方指引。"
-        }
-        OilDialog(
-            show = guideFor != null,
-            title = "$platform 账单导出",
-            maxWidth = 420.dp,
-            outsideMargin = DpSize(24.dp, 24.dp),
-            onDismissRequest = { guideFor = null },
-        ) {
-            Spacer(Modifier.height(10.dp))
-            OilText(steps, style = OilTheme.typography.caption, color = LedgerTheme.textSecondary)
-            Spacer(Modifier.height(16.dp))
-            OilButton(
-                text = "知道了",
-                onClick = { guideFor = null },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ImportPlatformCard(title: String, summary: String, modifier: Modifier, onClick: () -> Unit) {
-    OilCard(modifier = modifier, onClick = onClick) {
-        Column {
-            OilText(title, style = OilTheme.typography.bodyStrong.copy(color = TextPrimary))
-            Spacer(Modifier.height(4.dp))
-            OilText(summary, style = OilTheme.typography.caption.copy(color = TextSecondary))
-        }
-    }
-}
-
 /** 导出格式：CSV / XLSX 共用同一份筛选结果，只是编码器不同。 */
 @Composable
 private fun FeaturesPage(prefs: AppPrefs, onAi: () -> Unit) {
@@ -1595,22 +1461,30 @@ private fun AppearancePage(prefs: AppPrefs) {
 @Composable
 private fun BackupPage(prefs: AppPrefs) {
     val snackbar = LocalSnackbar.current
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var lastResult by remember { mutableStateOf(prefs.davLastResult) }
-    var restorePlan by remember { mutableStateOf<ImportDedup.Plan?>(null) }
+    var syncStage by remember { mutableStateOf<WebDavSyncManager.Stage?>(null) }
 
-    fun run(label: String, block: suspend () -> com.eta.autoledger.data.BackupRunner.Result) {
+    fun runSync(
+        block: suspend ((WebDavSyncManager.Stage) -> Unit) -> WebDavSyncManager.Result,
+    ) {
         if (busy) return
         busy = true
-        scope.launch { snackbar.show("$label…") }
+        syncStage = WebDavSyncManager.Stage.CHECK_DIRECTORY
         scope.launch {
-            val result = block()
-            lastResult = prefs.davLastResult
-            snackbar.showLong(result.message)
-            busy = false
+            try {
+                val result = block { stage ->
+                    scope.launch { syncStage = stage }
+                }
+                lastResult = prefs.davLastResult
+                if (result.ok) delay(500)
+                snackbar.showLong(result.message)
+            } finally {
+                syncStage = null
+                busy = false
+            }
         }
     }
 
@@ -1672,38 +1546,21 @@ private fun BackupPage(prefs: AppPrefs) {
 
         OilSettingsGroup {
             OilSettingsRow(
-                title = if (busy) "处理中…" else "立即备份",
-                summary = "把全部账目编码成 JSON 上传，云端同名文件会被覆盖",
+                title = if (busy) "正在同步…" else "立即同步",
+                summary = "双向合并本地与云端变化，并使用 ETag 防止并发同步互相覆盖",
                 onClick = {
-                    run("正在备份") { com.eta.autoledger.data.BackupRunner.backup(context, prefs) }
+                    runSync { onStage ->
+                        WebDavSyncManager.sync(context, prefs, onStage)
+                    }
                 },
             )
             OilSettingsDivider()
             OilSettingsRow(
-                title = "从云端恢复",
-                summary = "读取云端最新备份，先出预览再决定合并哪些",
+                title = "仅上传备份",
+                summary = "用本地快照覆盖云端，云端较新的改动可能丢失",
                 onClick = {
-                    if (busy) {
-                        scope.launch { snackbar.show("上一个操作还没结束") }
-                    } else {
-                        busy = true
-                        scope.launch {
-                            snackbar.show("正在读取云端备份…")
-                            val stage = com.eta.autoledger.data.BackupRunner.prepareRestore(context, prefs)
-                            lastResult = prefs.davLastResult
-                            busy = false
-                            when (stage) {
-                                is com.eta.autoledger.data.BackupRunner.Stage.Ready -> {
-                                    if (stage.plan.isEmpty) {
-                                        snackbar.showLong("备份里没有可恢复的账目")
-                                    } else {
-                                        restorePlan = stage.plan
-                                    }
-                                }
-                                is com.eta.autoledger.data.BackupRunner.Stage.Failed ->
-                                    snackbar.showLong(stage.message)
-                            }
-                        }
+                    runSync { onStage ->
+                        WebDavSyncManager.uploadOnly(context, prefs, onStage)
                     }
                 },
             )
@@ -1722,8 +1579,13 @@ private fun BackupPage(prefs: AppPrefs) {
                                 if (target == null) {
                                     "请先填写地址、账号与应用密码"
                                 } else {
-                                    runCatching { com.eta.autoledger.data.WebDavClient.test(target) }
-                                        .getOrElse { it.message ?: it.javaClass.simpleName }
+                                    try {
+                                        com.eta.autoledger.data.WebDavClient.test(target)
+                                    } catch (error: kotlinx.coroutines.CancellationException) {
+                                        throw error
+                                    } catch (error: Exception) {
+                                        error.message ?: error.javaClass.simpleName
+                                    }
                                 }
                             }
                             snackbar.showLong(message)
@@ -1734,10 +1596,24 @@ private fun BackupPage(prefs: AppPrefs) {
             )
         }
 
+        syncStage?.let { stage ->
+            OilSettingsGroup {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    OilText(
+                        text = stage.label,
+                        style = OilTheme.typography.bodyStrong,
+                        color = OilTheme.colors.ink,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OilProgressBar(progress = stage.progress)
+                }
+            }
+        }
+
         OilSettingsGroup {
             OilSwitchSettingsRow(
-                title = "每天自动备份",
-                summary = "系统空闲且有网络时执行，间隔至少 20 小时",
+                title = "每天自动同步",
+                summary = "定时双向合并本地与云端变化，间隔至少 20 小时",
                 checked = prefs.davAuto,
                 onCheckedChange = {
                     prefs.davAuto = it
@@ -1745,41 +1621,14 @@ private fun BackupPage(prefs: AppPrefs) {
                 },
             )
             OilSettingsDivider()
-            OilInfoRow(title = "上次结果", value = lastResult.ifBlank { "尚未备份" })
+            OilInfoRow(title = "上次结果", value = lastResult.ifBlank { "尚未同步" })
         }
 
         OilExpandableHint(
             title = "WebDAV 配置帮助",
             text = "坚果云：网页版「账户信息 → 安全选项 → 添加应用密码」，用应用密码填写上方密码。\n\n" +
                 "群晖：控制面板启用 WebDAV Server 后，地址填写 https://你的域名:5006/备份目录。\n\n" +
-                "备份文件为 JSON。换机后先安装 App，再点「从云端恢复」。",
-        )
-    }
-
-    val plan = restorePlan
-    if (plan != null) {
-        ImportPreviewDialog(
-            show = true,
-            plan = plan,
-            busy = busy,
-            onDismiss = { if (!busy) restorePlan = null },
-            onCommit = { decisions ->
-                if (busy) return@ImportPreviewDialog
-                busy = true
-                scope.launch {
-                    snackbar.show("正在写入本地…")
-                    val result = com.eta.autoledger.data.BackupRunner.commitRestore(
-                        context,
-                        prefs,
-                        plan,
-                        decisions,
-                    )
-                    lastResult = prefs.davLastResult
-                    restorePlan = null
-                    busy = false
-                    snackbar.showLong(result.message)
-                }
-            },
+                "同步文件统一为 autoledger-data.json，包含更新时间和删除墓碑。首次使用旧备份时会自动迁移。",
         )
     }
 }

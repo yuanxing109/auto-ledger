@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 备份文件的编解码。
+ * 跨设备同步文件的编解码。
  *
  * 用 JSON 而不是直接拷 SQLite 文件：换机恢复时 Room 版本可能不同，
  * 直接换 db 文件会被 schema 校验拒绝；JSON 走 `addImported` 的既有迁移与去重逻辑，
@@ -19,6 +19,7 @@ object BackupCodec {
         entries.forEach { e ->
             bills.put(
                 JSONObject().apply {
+                    put("id", e.id)
                     put("amount", e.amount)
                     put("type", e.type)
                     put("category", e.category)
@@ -28,6 +29,8 @@ object BackupCodec {
                     put("noteOrigin", NoteOrigin.normalize(e.noteOrigin))
                     put("source", e.source)
                     if (!e.externalId.isNullOrBlank()) put("externalId", e.externalId)
+                    put("updatedAt", e.updatedAt)
+                    put("isDeleted", e.isDeleted)
                     // 周期模板必须随备份走，否则换机后周期记账全丢
                     if (e.isRecurring) {
                         put("isRecurring", true)
@@ -71,7 +74,7 @@ object BackupCodec {
             val type = o.optString("type", "expense").ifBlank { "expense" }
             val source = o.optString("source", "云恢复").ifBlank { "云恢复" }
             out += LedgerEntry(
-                id = 0L,
+                id = o.optLong("id", 0L),
                 amount = amount,
                 type = type,
                 category = o.optString("category", "其他").ifBlank { "其他" },
@@ -89,6 +92,10 @@ object BackupCodec {
                 subCategory = o.optString("subCategory", "").ifBlank { null },
                 isTransfer = o.optBoolean("isTransfer", false),
                 transferPairId = o.optString("transferPairId", "").ifBlank { null },
+                updatedAt = o.optLong("updatedAt", 0L)
+                    .takeIf { it > 0L }
+                    ?: o.optLong("timeMillis", 0L),
+                isDeleted = o.optBoolean("isDeleted", false),
             )
         }
         return out

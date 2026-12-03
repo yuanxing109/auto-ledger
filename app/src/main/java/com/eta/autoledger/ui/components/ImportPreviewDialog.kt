@@ -1,11 +1,7 @@
 package com.eta.autoledger.ui.components
 
-import com.eta.autoledger.ui.theme.OilTheme
-import com.eta.autoledger.ui.components.OilText
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,157 +11,270 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.eta.autoledger.data.ImportDedup
 import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.ui.LedgerTheme
+import com.eta.autoledger.ui.theme.LedgerDimens
+import com.eta.autoledger.ui.theme.OilTheme
 
 /**
- * 导入预览：解析完先给用户看清楚「多少条新的、多少条疑似重复」，再决定怎么写库。
- * 疑似重复可以逐条切换 保留 / 跳过 / 合并，也可以用底部三个按钮一次性定全部。
+ * 导入预览分为紧凑决策层和逐条审核层。
+ *
+ * 审核列表使用 LazyColumn，只组合屏幕附近的疑似重复项。全局动作与少量单项覆盖共同决定最终结果，
+ * 不再因为 1970 条数据而一次性创建 1970 个可点击卡片。
  */
 @Composable
 fun ImportPreviewDialog(
     show: Boolean,
+    fileName: String,
     plan: ImportDedup.Plan,
     busy: Boolean,
+    reviewOpen: Boolean,
+    globalAction: ImportDedup.Action,
+    actionOverrides: Map<Int, ImportDedup.Action>,
+    listState: LazyListState,
+    writeLabel: String,
+    writeProgress: Float,
+    writeIndeterminate: Boolean,
     onDismiss: () -> Unit,
-    onCommit: (List<ImportDedup.Action>) -> Unit,
+    onOpenReview: () -> Unit,
+    onCloseReview: () -> Unit,
+    onCancelImport: () -> Unit,
+    onGlobalAction: (ImportDedup.Action) -> Unit,
+    onOverrideAction: (Int, ImportDedup.Action) -> Unit,
+    onCommit: () -> Unit,
 ) {
-    // 默认「合并」：库里那条是既有账目，只把更完整的描述补进去，不会多出一条。
-    val actions = remember(plan) {
-        mutableStateListOf<ImportDedup.Action>().apply {
-            repeat(plan.suspects.size) { add(ImportDedup.Action.MERGE) }
-        }
+    val decisions = remember(plan, globalAction, actionOverrides) {
+        ImportDedup.decisions(plan, globalAction, actionOverrides)
     }
-    var expanded by remember(plan) { mutableStateOf(false) }
-    val pending = plan.fresh.size + actions.count { it != ImportDedup.Action.SKIP }
+    val summary = remember(plan, decisions) { ImportDedup.summarize(plan, decisions) }
 
     OilDialog(
-        show = show,
+        show = show && !reviewOpen,
         title = "导入预览",
-        summary = plan.summary,
+        summary = fileName,
         maxWidth = 560.dp,
         outsideMargin = DpSize(20.dp, 20.dp),
         panelColor = LedgerTheme.card,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-        onDismissRequest = { if (!busy) onDismiss() },
+        dismissEnabled = !busy,
+        onDismissRequest = onDismiss,
     ) {
-        if (plan.suspects.isEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            OilText(
-                // 全部是老数据时，「没有发现重复」会让人误以为文件是空的，
-                // 这种情况要明确说是「这份账单之前已经导过了」。
-                text = if (plan.fresh.isEmpty() && plan.skipped > 0) {
-                    "这份账单之前已经导入过，没有新账目需要写入。"
-                } else {
-                    "没有发现重复，直接写入即可。"
-                },
-                style = OilTheme.typography.caption.copy(color = LedgerTheme.textSecondary),
-            )
-        } else {
+        Spacer(Modifier.height(12.dp))
+        ImportMetrics(plan)
+        if (plan.skipped > 0) {
             Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(LedgerTheme.inset)
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OilText(
-                    text = if (expanded) "收起疑似重复列表" else "展开查看疑似重复（" + plan.suspects.size + " 条）",
-                    style = OilTheme.typography.caption.copy(color = LedgerTheme.accent),
-                    modifier = Modifier.weight(1f),
-                )
-                OilText(
-                    text = if (expanded) "︿" else "﹀",
-                    style = OilTheme.typography.caption.copy(color = LedgerTheme.textSecondary),
-                )
-            }
-            if (expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Spacer(Modifier.height(2.dp))
-                    plan.suspects.forEachIndexed { index, suspect ->
-                        SuspectCard(
-                            index = index,
-                            suspect = suspect,
-                            action = actions.getOrElse(index) { ImportDedup.Action.MERGE },
-                            onCycle = {
-                                val next = when (actions.getOrElse(index) { ImportDedup.Action.MERGE }) {
-                                    ImportDedup.Action.MERGE -> ImportDedup.Action.SKIP
-                                    ImportDedup.Action.SKIP -> ImportDedup.Action.KEEP
-                                    ImportDedup.Action.KEEP -> ImportDedup.Action.MERGE
-                                }
-                                actions[index] = next
-                            },
-                        )
-                    }
-                }
-            }
+            OilText(
+                text = "其中 ${plan.skipped} 条已存在或文件内重复，将自动跳过",
+                style = OilTheme.typography.caption,
+                color = OilTheme.colors.inkMuted,
+            )
+        }
+        if (plan.suspects.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            OilText(
+                text = "疑似重复处理",
+                style = OilTheme.typography.label,
+                color = OilTheme.colors.inkMuted,
+            )
+            Spacer(Modifier.height(8.dp))
+            StrategyOption(
+                text = "跳过疑似重复（推荐）",
+                selected = globalAction == ImportDedup.Action.SKIP,
+                enabled = !busy,
+                onClick = { onGlobalAction(ImportDedup.Action.SKIP) },
+            )
+            Spacer(Modifier.height(6.dp))
+            StrategyOption(
+                text = "保留为独立账单",
+                selected = globalAction == ImportDedup.Action.KEEP,
+                enabled = !busy,
+                onClick = { onGlobalAction(ImportDedup.Action.KEEP) },
+            )
+            Spacer(Modifier.height(6.dp))
+            StrategyOption(
+                text = "合并并补充原账单",
+                selected = globalAction == ImportDedup.Action.MERGE,
+                enabled = !busy,
+                onClick = { onGlobalAction(ImportDedup.Action.MERGE) },
+            )
             Spacer(Modifier.height(12.dp))
-            // 两个主按钮覆盖绝大多数选择：要么信文件全收，要么把疑似重复全滤掉。
-            // 想逐条细调的人用上面的列表点选，不需要第三条「全部合并」——
-            // 全合并等于什么都不做（库里那条原样留着），放个按钮只会误导。
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QuickAction("全部保留", Modifier.weight(1f)) {
-                    actions.indices.forEach { actions[it] = ImportDedup.Action.KEEP }
-                }
-                QuickAction("自动过滤疑似重复项", Modifier.weight(1.4f)) {
-                    actions.indices.forEach { actions[it] = ImportDedup.Action.SKIP }
-                }
-            }
+            OilButton(
+                text = "逐条审核 ${plan.suspects.size} 条疑似重复",
+                onClick = onOpenReview,
+                modifier = Modifier.fillMaxWidth(),
+                variant = OilButtonVariant.Secondary,
+                enabled = !busy,
+            )
         }
+
+        if (busy) {
+            Spacer(Modifier.height(14.dp))
+            OilText(
+                text = writeLabel,
+                style = OilTheme.typography.caption,
+                color = OilTheme.colors.inkMuted,
+            )
+            Spacer(Modifier.height(7.dp))
+            OilProgressBar(
+                progress = writeProgress,
+                indeterminate = writeIndeterminate,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(LedgerTheme.inset)
-                    .clickable(enabled = !busy) { onDismiss() },
-                contentAlignment = Alignment.Center,
-            ) {
-                OilText("取消", style = OilTheme.typography.caption.copy(color = LedgerTheme.textSecondary))
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1.4f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (busy) LedgerTheme.accentPressed else LedgerTheme.accent)
-                    .clickable(enabled = !busy && pending > 0) { onCommit(actions.toList()) },
-                contentAlignment = Alignment.Center,
-            ) {
-                OilText(
-                    text = if (busy) "正在写入…" else "导入 " + pending + " 条",
-                    style = OilTheme.typography.caption.copy(color = LedgerTheme.onAccent),
-                )
-            }
-        }
+        OilButton(
+            text = when {
+                busy -> "正在写入…"
+                !summary.hasWrites -> "没有需要写入的账目"
+                else -> summary.actionText
+            },
+            onClick = onCommit,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !busy && summary.hasWrites,
+        )
+        Spacer(Modifier.height(8.dp))
+        OilButton(
+            text = if (busy) "取消写入" else "取消",
+            onClick = if (busy) onCancelImport else onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+            variant = OilButtonVariant.Secondary,
+        )
         Spacer(Modifier.height(16.dp))
     }
+
+    OilDialog(
+        show = show && reviewOpen,
+        title = "逐条审核",
+        summary = summary.actionText,
+        maxWidth = 560.dp,
+        heightFraction = 0.88f,
+        outsideMargin = DpSize(12.dp, 12.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+        align = Alignment.BottomCenter,
+        transition = OilDialogTransition.SlideFromBottom,
+        panelColor = LedgerTheme.card,
+        dismissEnabled = !busy,
+        onDismissRequest = onCloseReview,
+    ) {
+        Spacer(Modifier.height(10.dp))
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            itemsIndexed(
+                items = plan.suspects,
+                key = { index, suspect -> suspectKey(index, suspect) },
+                contentType = { _, _ -> "entry" },
+            ) { index, suspect ->
+                val action = actionOverrides[index] ?: globalAction
+                SuspectCard(
+                    index = index,
+                    suspect = suspect,
+                    action = action,
+                    enabled = !busy,
+                    onCycle = { onOverrideAction(index, nextAction(action)) },
+                )
+            }
+        }
+        if (busy) {
+            OilText(
+                text = writeLabel,
+                style = OilTheme.typography.caption,
+                color = OilTheme.colors.inkMuted,
+            )
+            Spacer(Modifier.height(7.dp))
+            OilProgressBar(
+                progress = writeProgress,
+                indeterminate = writeIndeterminate,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+        OilButton(
+            text = when {
+                busy -> "正在写入…"
+                !summary.hasWrites -> "没有需要写入的账目"
+                else -> summary.actionText
+            },
+            onClick = onCommit,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !busy && summary.hasWrites,
+        )
+        Spacer(Modifier.height(8.dp))
+        OilButton(
+            text = if (busy) "取消写入" else "返回预览",
+            onClick = if (busy) onCancelImport else onCloseReview,
+            modifier = Modifier.fillMaxWidth(),
+            variant = OilButtonVariant.Secondary,
+        )
+        Spacer(Modifier.height(14.dp))
+    }
+}
+
+@Composable
+private fun ImportMetrics(plan: ImportDedup.Plan) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        MetricTile("解析", plan.total, Modifier.weight(1f))
+        MetricTile("新增", plan.fresh.size, Modifier.weight(1f))
+        MetricTile("疑似重复", plan.suspects.size, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun MetricTile(label: String, value: Int, modifier: Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(LedgerTheme.inset)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+    ) {
+        OilText(
+            text = value.toString(),
+            style = OilTheme.typography.bodyStrong,
+            color = OilTheme.colors.ink,
+        )
+        Spacer(Modifier.height(2.dp))
+        OilText(
+            text = label,
+            style = OilTheme.typography.caption,
+            color = OilTheme.colors.inkMuted,
+        )
+    }
+}
+
+@Composable
+private fun StrategyOption(
+    text: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    OilChoiceChip(
+        text = text,
+        selected = selected,
+        onClick = { if (enabled) onClick() },
+        modifier = Modifier.fillMaxWidth().heightIn(min = LedgerDimens.minTouch),
+        role = Role.RadioButton,
+    )
 }
 
 @Composable
@@ -173,6 +282,7 @@ private fun SuspectCard(
     index: Int,
     suspect: ImportDedup.Suspect,
     action: ImportDedup.Action,
+    enabled: Boolean,
     onCycle: () -> Unit,
 ) {
     Column(
@@ -185,7 +295,7 @@ private fun SuspectCard(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OilText(
-                text = "#" + (index + 1) + " · 相差 " + suspect.minutesApart + " 分钟",
+                text = "#${index + 1} · 相差 ${suspect.minutesApart} 分钟",
                 style = OilTheme.typography.caption.copy(color = LedgerTheme.textSecondary),
                 modifier = Modifier.weight(1f),
             )
@@ -194,24 +304,17 @@ private fun SuspectCard(
                 ImportDedup.Action.SKIP -> "跳过"
                 ImportDedup.Action.MERGE -> "合并"
             }
-            val tint = when (action) {
-                ImportDedup.Action.KEEP -> LedgerTheme.danger
-                ImportDedup.Action.SKIP -> LedgerTheme.textSecondary
-                ImportDedup.Action.MERGE -> LedgerTheme.accent
-            }
-            OilText(
-                text = label + " · 点击切换",
-                style = OilTheme.typography.caption.copy(color = tint),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onCycle)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            OilChoiceChip(
+                text = "$label · ${if (enabled) "切换" else "处理中"}",
+                selected = action != ImportDedup.Action.SKIP,
+                onClick = { if (enabled) onCycle() },
+                modifier = Modifier.heightIn(min = LedgerDimens.minTouch),
+                role = Role.Button,
             )
         }
         CompareLine("现有", suspect.existing)
         CompareLine("待导入", suspect.incoming)
-        val verdict = suspect.aiVerdict
-        if (verdict != null) {
+        suspect.aiVerdict?.let { verdict ->
             OilText(
                 text = if (verdict) "AI 判断：同一笔消费" else "AI 判断：不是同一笔",
                 style = OilTheme.typography.caption.copy(
@@ -244,16 +347,11 @@ private fun CompareLine(label: String, entry: LedgerEntry) {
     }
 }
 
-@Composable
-private fun QuickAction(text: String, modifier: Modifier, onClick: () -> Unit) {
-    Box(
-        modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(LedgerTheme.inset)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        OilText(text, style = OilTheme.typography.caption.copy(color = LedgerTheme.text))
-    }
+private fun nextAction(action: ImportDedup.Action): ImportDedup.Action = when (action) {
+    ImportDedup.Action.MERGE -> ImportDedup.Action.SKIP
+    ImportDedup.Action.SKIP -> ImportDedup.Action.KEEP
+    ImportDedup.Action.KEEP -> ImportDedup.Action.MERGE
 }
+
+private fun suspectKey(index: Int, suspect: ImportDedup.Suspect): String =
+    "${suspect.incoming.timeMillis}|${suspect.incoming.amount}|$index"

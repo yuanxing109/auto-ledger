@@ -4,12 +4,16 @@ import android.content.Context
 import android.net.Uri
 import java.io.File
 import java.util.zip.ZipFile
+import kotlinx.coroutines.CancellationException
 
 /** 轻量 XLSX 读取：解析 sharedStrings 与第一个 worksheet，再交给 CsvImporter。 */
 object XlsxImporter {
 
     /** 纯字节入口：供 JVM 测试和预览层复用，不依赖 ContentResolver。 */
-    fun parseBytes(bytes: ByteArray): List<LedgerEntry> {
+    fun parseBytes(
+        bytes: ByteArray,
+        onRowProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<LedgerEntry> {
         if (bytes.isEmpty()) return emptyList()
         val temp = bytesToTempFile(bytes)
         return try {
@@ -22,7 +26,10 @@ object XlsxImporter {
                     ?: return emptyList()
                 zip.getInputStream(sheet).use { parseRows(it.bufferedReader().readText(), shared) }
             }
-            parseRowsAsTable(rows)
+            onRowProgress(0, rows.size)
+            parseRowsAsTable(rows, onRowProgress)
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Throwable) {
             emptyList()
         } finally {
@@ -46,6 +53,8 @@ object XlsxImporter {
                     ?: return emptyList()
                 zip.getInputStream(sheet).use { parseRows(it.bufferedReader().readText(), shared) }
             })
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Throwable) {
             return emptyList()
         } finally {
@@ -56,12 +65,15 @@ object XlsxImporter {
     suspend fun import(context: Context, uri: Uri): Int =
         LedgerRepository.addImported(context, parse(context, uri))
 
-    internal fun parseRowsAsTable(rows: List<List<String>>): List<LedgerEntry> {
+    internal fun parseRowsAsTable(
+        rows: List<List<String>>,
+        onRowProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<LedgerEntry> {
         if (rows.isEmpty()) return emptyList()
         val csv = rows.joinToString("\n") { row ->
             row.joinToString("\t") { escape(it) }
         }
-        return CsvImporter.parse(csv)
+        return CsvImporter.parse(csv, onRowProgress)
     }
 
     internal fun parseRowsForTest(xml: String, shared: List<String>): List<List<String>> =

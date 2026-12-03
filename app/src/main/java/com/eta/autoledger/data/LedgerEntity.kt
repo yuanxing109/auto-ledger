@@ -43,6 +43,8 @@ object NoteOrigin {
         Index(value = ["timestamp"]),
         Index(value = ["external_id"], unique = true),
         Index(value = ["transfer_pair_id"]),
+        Index(value = ["updated_at"]),
+        Index(value = ["is_deleted", "timestamp"]),
     ],
 )
 @Immutable
@@ -108,4 +110,12 @@ data class LedgerEntry(
     /** 当前备注由原文、规则模板还是手动编辑产生。 */
     @ColumnInfo(name = "note_origin", defaultValue = "'auto'")
     val noteOrigin: String = NoteOrigin.AUTO,
+
+    /** 最后一次本地修改时间。跨设备合并使用毫秒时间戳做 last-write-wins。 */
+    @ColumnInfo(name = "updated_at", defaultValue = "0")
+    val updatedAt: Long = 0L,
+
+    /** 软删除墓碑。同步文件必须保留，普通查询必须全部过滤。 */
+    @ColumnInfo(name = "is_deleted", defaultValue = "0")
+    val isDeleted: Boolean = false,
 )

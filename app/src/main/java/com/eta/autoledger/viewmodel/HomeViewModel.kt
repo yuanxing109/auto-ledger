@@ -263,9 +263,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      * 删除账目，返回的 Deferred 在删除**真正落库后**才完成。
      *
      * 调用方（Snackbar 撤销流程）必须先 await 再弹提示：
-     * 否则用户可能在 delete 尚未完成时点撤销，restoreEntry 的 insert 会被
-     * `OnConflictStrategy.IGNORE` 静默丢弃（记录还在，id 冲突），
-     * 随后 delete 完成又把这条删掉——用户点了撤销却什么都没恢复。
+     * 删除现在是软删除，撤销只需清除墓碑并刷新同一个 id 的列表缓存。
      */
     fun deleteEntry(id: Long): Deferred<LedgerEntry?> = viewModelScope.async(Dispatchers.IO) {
         val snapshot = LedgerRepository.delete(context, id)
@@ -291,10 +289,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 撤销删除：把被删的账目按原 id 写回。
+     * 撤销删除：清除被删账目的软删除标记并刷新同步时间。
      *
-     * 与 [deleteEntry] 配对使用——Snackbar 的「撤销」动作在删除后触发，
-     * 需要原样恢复（含 id、时间、来源），所以走 `add` 的显式 id 分支而非重新生成。
+     * 与 [deleteEntry] 配对使用。恢复沿用原 id、时间、来源和 externalId，
+     * 不会产生新的同步身份。
      */
     fun restoreEntry(entry: LedgerEntry) {
         viewModelScope.launch(Dispatchers.IO) {

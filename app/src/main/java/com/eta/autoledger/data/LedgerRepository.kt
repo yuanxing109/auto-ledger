@@ -1,12 +1,11 @@
 package com.eta.autoledger.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.eta.autoledger.widget.LedgerWidgetProvider
 import com.eta.autoledger.util.AppDateFormats
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.util.Calendar
 import java.util.UUID
 
@@ -30,12 +29,6 @@ data class RangeTotals(
 object LedgerRepository {
 
     private val TRANSFER_TYPES = setOf("expense", "income")
-
-    /** 自动记账的候选查询和来源合并必须作为一个顺序队列执行。 */
-    private val autoParsedMutex = Mutex()
-
-    /** 手动保存、导入与自动入账可能并发；进程内串行化后再由 DAO 事务做最终认领。 */
-    private val transferMutex = Mutex()
 
     fun dao(context: Context): LedgerDao = LedgerDatabase.get(context).ledgerDao()
 
@@ -186,7 +179,7 @@ object LedgerRepository {
      *   CSV/XLSX 导出应为 false（模板不是一笔真实交易）。
      */
     suspend fun load(context: Context, includeTemplates: Boolean = false): List<LedgerEntry> =
-        if (includeTemplates) dao(context).getAllOnce() else dao(context).getAllOnceReal()
+        if (includeTemplates) dao(context).getAllIncludingDeleted() else dao(context).getAllOnceReal()
 
     /**
      * 插入一笔账目，返回新记录的 rowId。
@@ -195,7 +188,7 @@ object LedgerRepository {
      * 这里透传第一条即可。调用方需要「刚插入的那笔」时（如截图记账的撤销通知）
      * 用它定位；不关心的调用点忽略返回值不受影响。
      */
-    suspend fun add(context: Context, entry: LedgerEntry): Long = transferMutex.withLock {
+    suspend fun add(context: Context, entry: LedgerEntry): Long = LedgerSyncGate.withWriteLock {
         val normalized = entry.normalized()
         val id = dao(context).insertAll(listOf(normalized)).firstOrNull() ?: -1L
         if (id > 0L && !normalized.isRecurring) {
@@ -207,7 +200,7 @@ object LedgerRepository {
 
     suspend fun addAll(context: Context, entries: List<LedgerEntry>): List<Long> {
         if (entries.isEmpty()) return emptyList()
-        return transferMutex.withLock {
+        return LedgerSyncGate.withWriteLock {
             val dao = dao(context)
             val normalized = entries.map { it.normalized() }
             val ids = dao.insertAll(normalized)
@@ -238,38 +231,94 @@ object LedgerRepository {
         context: Context,
         entries: List<LedgerEntry>,
         exactPersistenceIdentity: Boolean,
+    ): Int = LedgerSyncGate.withWriteLock {
+        addImportedLocked(context, entries, exactPersistenceIdentity)
+    }
+
+    /** 调用方必须已经持有 [LedgerSyncGate] 写锁。 */
+    private suspend fun addImportedLocked(
+        context: Context,
+        entries: List<LedgerEntry>,
+        exactPersistenceIdentity: Boolean,
+    ): Int = addImportedWithDaoLocked(
+        context = context,
+        dao = dao(context),
+        entries = entries,
+        exactPersistenceIdentity = exactPersistenceIdentity,
+    )
+
+    /** 调用方必须已经持有事务和 [LedgerSyncGate] 写锁。 */
+    private suspend fun addImportedWithDaoLocked(
+        context: Context,
+        dao: LedgerDao,
+        entries: List<LedgerEntry>,
+        exactPersistenceIdentity: Boolean,
+        requestWidgetUpdate: Boolean = true,
     ): Int {
         if (entries.isEmpty()) return 0
-        val dao = dao(context)
-        val rowIds = transferMutex.withLock {
-            // 去重快照与插入必须同一串行区，否则两个自动入口可能同时通过 keys 过滤。
-            val normalized = entries.map { it.normalized() }
-            val toInsert = if (exactPersistenceIdentity) {
-                val existing = dao.getAllOnceReal().map { it.normalized() }
-                ImportDedup.selectNewForPersistence(normalized, existing)
-            } else {
-                val keys = mutableSetOf<String>()
-                dao.importRows().forEach { row ->
-                    row.externalId?.takeIf { it.isNotBlank() }?.let(keys::add)
-                    keys.add(fingerprint(row.timestamp, row.amount, row.type))
-                }
-                normalized
-                    .filter { entry -> keys.add(entry.importKey()) }
-                    .distinctBy { entry -> entry.importKey() }
+        // 去重快照与插入必须同一串行区，否则两个自动入口可能同时通过 keys 过滤。
+        val prepared = entries.map { it.preparedForPersistence() }
+        val selected = if (exactPersistenceIdentity) {
+            val existing = dao.getAllOnceReal().map { it.preparedForPersistence() }
+            ImportDedup.selectNewForPersistence(prepared, existing)
+        } else {
+            val keys = mutableSetOf<String>()
+            dao.importRows().forEach { row ->
+                row.externalId?.takeIf { it.isNotBlank() }?.let(keys::add)
+                keys.add(fingerprint(row.timestamp, row.amount, row.type))
             }
-            if (toInsert.isEmpty()) return@withLock emptyList()
-            val inserted = dao.insertAll(toInsert)
-            val insertedRows = inserted.mapNotNull { id ->
-                if (id <= 0L) null else dao.getById(id)
-            }.filter { !it.isTransfer && !it.isRecurring }
-            // 同批内部先配对，避免第一条支出提前认领库里时间更近的旧收入。
-            mergeTransferBatchLocked(context, dao, insertedRows)
+            prepared
+                .filter { entry -> keys.add(entry.importKey()) }
+                .distinctBy { entry -> entry.importKey() }
+        }
+        if (selected.isEmpty()) return 0
+        // 只有完成文件内与库内去重后才生成稳定同步身份，避免随机 externalId 反向破坏按整行内容判重。
+        val toInsert = selected.map { it.normalized() }
+        val inserted = dao.insertAll(toInsert)
+        val insertedRows = inserted.mapNotNull { id ->
+            if (id <= 0L) null else dao.getById(id)
+        }.filter { !it.isTransfer && !it.isRecurring }
+        // 同批内部先配对，避免第一条支出提前认领库里时间更近的旧收入。
+        mergeTransferBatchLocked(context, dao, insertedRows)
+        // 配对状态改变不影响新增计数，也不能把同批的第二条当成重复。
+        if (requestWidgetUpdate) LedgerWidgetProvider.requestUpdate(context)
+        // 撞上 external_id 唯一索引（IGNORE）的位置返回 -1，不算新增。
+        return inserted.count { it != -1L }
+    }
+
+    /** 导入预览确认后的唯一写入口。账单更新、插入和转账校验在同一事务内完成。 */
+    internal suspend fun commitImportBatch(
+        context: Context,
+        updates: List<LedgerEntry>,
+        inserts: List<LedgerEntry>,
+        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+    ): Int = LedgerSyncGate.withWriteLock {
+        val database = LedgerDatabase.get(context)
+        val dao = database.ledgerDao()
+        val total = updates.size + inserts.size
+        var processed = 0
+        onProgress(processed, total)
+        val added = database.withTransaction {
+            updates.forEach { entry ->
+                updateLocked(dao, entry)
+                processed++
+                onProgress(processed, total)
+            }
+            val inserted = addImportedWithDaoLocked(
+                context = context,
+                dao = dao,
+                entries = inserts,
+                exactPersistenceIdentity = true,
+                requestWidgetUpdate = false,
+            )
+            dao.releaseInvalidTransferPairs()
             inserted
         }
-        // 配对状态改变不影响新增计数，也不能把同批的第二条当成重复。
-        LedgerWidgetProvider.requestUpdate(context)
-        // 撞上 external_id 唯一索引（IGNORE）的位置返回 -1，不算新增。
-        return rowIds.count { it != -1L }
+        if (total > 0) {
+            onProgress(total, total)
+            LedgerWidgetProvider.requestUpdate(context)
+        }
+        added
     }
 
     /**
@@ -289,8 +338,8 @@ object LedgerRepository {
         context: Context,
         entries: List<LedgerEntry>,
         dedupeSubjects: List<String?> = List(entries.size) { null },
-    ): Int = autoParsedMutex.withLock {
-        if (entries.isEmpty()) return@withLock 0
+    ): Int = LedgerSyncGate.withWriteLock {
+        if (entries.isEmpty()) return@withWriteLock 0
         val now = System.currentTimeMillis()
         val dao = dao(context)
         var added = 0
@@ -308,7 +357,7 @@ object LedgerRepository {
             if (matched != null) {
                 val merged = ParseDedup.mergeRecords(matched, entry)
                 if (merged != matched) {
-                    dao.update(merged)
+                    dao.update(merged.touched())
                     LedgerWidgetProvider.requestUpdate(context)
                 }
                 continue
@@ -319,15 +368,33 @@ object LedgerRepository {
                 ?: entry.note.ifBlank { entry.category }
             if (!ParseDedup.accept(ParseDedup.fingerprint(entry.amount, merchant, stamp), now)) continue
             // 统一走导入入口，保持单号/毫秒指纹去重与转账配对共用同一条写路径。
-            added += addImported(context, listOf(entry))
+            added += addImportedLocked(context, listOf(entry), exactPersistenceIdentity = false)
         }
         added
     }
 
-    private fun LedgerEntry.normalized(): LedgerEntry =
-        if (timeMillis > 0) this else copy(
-            timeMillis = parseTime(time)?.timeInMillis ?: System.currentTimeMillis(),
+    private fun LedgerEntry.preparedForPersistence(
+        now: Long = System.currentTimeMillis(),
+    ): LedgerEntry {
+        val effectiveTime = timeMillis.takeIf { it > 0 }
+            ?: parseTime(time)?.timeInMillis
+            ?: now
+        return copy(
+            externalId = externalId?.trim()?.takeIf(String::isNotBlank),
+            timeMillis = effectiveTime,
+            updatedAt = updatedAt.takeIf { it > 0 } ?: now,
         )
+    }
+
+    private fun LedgerEntry.normalized(now: Long = System.currentTimeMillis()): LedgerEntry {
+        val prepared = preparedForPersistence(now)
+        return prepared.copy(
+            externalId = prepared.externalId ?: "local-${UUID.randomUUID()}",
+        )
+    }
+
+    private fun LedgerEntry.touched(now: Long = System.currentTimeMillis()): LedgerEntry =
+        copy(updatedAt = now, isDeleted = false)
 
     /** 指纹用毫秒时间与金额分：避免 Locale 和 Double 文本改变身份键。 */
     private fun fingerprint(timeMillis: Long, amount: Double, type: String): String =
@@ -338,10 +405,13 @@ object LedgerRepository {
 
     /** 修复旧版本导入导致的 timestamp=0 数据。 */
     suspend fun repairTimestamps(context: Context) {
-        val dao = dao(context)
-        dao.getMissingTimestamp().forEach { entry ->
-            val millis = parseTime(entry.time)?.timeInMillis ?: System.currentTimeMillis()
-            dao.setTimestamp(entry.id, millis)
+        LedgerSyncGate.withWriteLock {
+            val dao = dao(context)
+            val now = System.currentTimeMillis()
+            dao.getMissingTimestamp().forEach { entry ->
+                val millis = parseTime(entry.time)?.timeInMillis ?: now
+                dao.setTimestamp(entry.id, millis, now)
+            }
         }
     }
 
@@ -395,22 +465,36 @@ object LedgerRepository {
     }
 
     suspend fun update(context: Context, entry: LedgerEntry) {
-        transferMutex.withLock {
+        LedgerSyncGate.withWriteLock {
             val dao = dao(context)
-            val previous = dao.getById(entry.id)
-            previous?.transferPairId?.let { pairId ->
-                dao.releaseTransferPairAtomically(pairId)
-            }
-            val updated = entry.copy(isTransfer = false, transferPairId = null)
-            dao.update(updated)
+            updateLocked(dao, entry)
             // 编辑即视为用户明确纠正：不自动重新合并，避免刚改完又被系统锁住。
             LedgerWidgetProvider.requestUpdate(context)
         }
     }
 
+    /** 调用方必须已经持有事务和 [LedgerSyncGate] 写锁。 */
+    private suspend fun updateLocked(dao: LedgerDao, entry: LedgerEntry) {
+        val previous = dao.getById(entry.id)
+            ?: error("账目已不存在，无法完成本次导入")
+        if (previous.updatedAt != entry.updatedAt) {
+            error("账目在预览后已被修改，请重新导入")
+        }
+        previous.transferPairId?.let { pairId ->
+            dao.releaseTransferPairAtomically(pairId)
+        }
+        val normalized = entry.normalized()
+        val updated = normalized.copy(
+            isTransfer = false,
+            transferPairId = null,
+            updatedAt = System.currentTimeMillis(),
+        )
+        dao.update(updated)
+    }
+
     suspend fun delete(context: Context, id: Long): LedgerEntry? {
         var snapshot: LedgerEntry? = null
-        transferMutex.withLock {
+        LedgerSyncGate.withWriteLock {
             val dao = dao(context)
             // 删除单边时先清空配对标记，让另一半立即恢复普通账单；撤销时再按快照恢复。
             snapshot = dao.deleteEntryPreservingTransferSnapshot(id)
@@ -426,7 +510,7 @@ object LedgerRepository {
      * 两条记录会恢复原有分类与统计语义。
      */
     suspend fun detectAndMergeTransfer(context: Context, entry: LedgerEntry): String? {
-        return transferMutex.withLock {
+        return LedgerSyncGate.withWriteLock {
             mergeTransferLocked(context, entry)
         }
     }
@@ -483,7 +567,7 @@ object LedgerRepository {
 
     /** 成对解除合并，返回实际恢复的记录数。 */
     suspend fun releaseTransferPair(context: Context, pairId: String): Int {
-        return transferMutex.withLock {
+        return LedgerSyncGate.withWriteLock {
             val released = dao(context).releaseTransferPairAtomically(pairId)
             if (released > 0) LedgerWidgetProvider.requestUpdate(context)
             released
@@ -492,7 +576,7 @@ object LedgerRepository {
 
     /** 恢复后校验：不完整或条件已变化的配对降级为普通账单。 */
     suspend fun releaseInvalidTransferPairs(context: Context): Int {
-        return transferMutex.withLock {
+        return LedgerSyncGate.withWriteLock {
             val released = dao(context).releaseInvalidTransferPairs()
             if (released > 0) LedgerWidgetProvider.requestUpdate(context)
             released
@@ -512,45 +596,62 @@ object LedgerRepository {
         category: String,
         source: String,
         target: String?,
-    ): Int = dao(context).moveSubCategoryBills(type, category, source, target)
+    ): Int = LedgerSyncGate.withWriteLock {
+        dao(context).moveSubCategoryBills(type, category, source, target)
+    }
 
     suspend fun movePrimaryCategoryBills(
         context: Context,
         type: String,
         source: String,
         target: String,
-    ): Int = dao(context).movePrimaryCategoryBills(type, source, target)
+    ): Int = LedgerSyncGate.withWriteLock {
+        dao(context).movePrimaryCategoryBills(type, source, target)
+    }
 
     suspend fun movePrimaryCategoryToFallbackBills(
         context: Context,
         type: String,
         source: String,
         target: String,
-    ): Int = dao(context).movePrimaryCategoryToFallbackBills(type, source, target)
+    ): Int = LedgerSyncGate.withWriteLock {
+        dao(context).movePrimaryCategoryToFallbackBills(type, source, target)
+    }
 
     /**
-     * 撤销删除：把被删账目按原 id 写回。
+     * 撤销删除：清除软删除墓碑并刷新 updatedAt。
      *
-     * 用 `insertAll` 直接写回带原 id 的实体：`add` 会走 autoGenerate 生成新 id，
-     * 撤销后列表顺序会变。DAO 的 `@Insert` 接受显式 id，`IGNORE` 策略下若 id 已存在
-     * （极小概率）会静默跳过，不会产生脏数据。
+     * 记录仍在本机时直接 UPDATE 同一行；仅兼容极旧的物理删除快照时才重新插入。
      */
     suspend fun restore(context: Context, entry: LedgerEntry) {
-        transferMutex.withLock {
+        LedgerSyncGate.withWriteLock {
             val dao = dao(context)
             val pairId = entry.transferPairId
-            val restored = entry.copy(isTransfer = false, transferPairId = null)
-            dao.insertAll(listOf(restored))
-            if (pairId != null) dao.restoreTransferPairAtomically(entry)
+            val now = System.currentTimeMillis()
+            val existing = dao.getByIdIncludingDeleted(entry.id)
+                ?: entry.externalId?.let { dao.getByExternalIdIncludingDeleted(it) }
+            val restored = (existing ?: entry).copy(
+                externalId = entry.externalId?.takeIf(String::isNotBlank)
+                    ?: existing?.externalId?.takeIf(String::isNotBlank)
+                    ?: "local-${UUID.randomUUID()}",
+                isDeleted = false,
+                isTransfer = false,
+                transferPairId = null,
+                updatedAt = now,
+            )
+            if (existing == null) dao.insertAll(listOf(restored)) else dao.update(restored)
+            if (pairId != null) {
+                dao.restoreTransferPairAtomically(restored.copy(transferPairId = pairId))
+            }
             LedgerWidgetProvider.requestUpdate(context)
         }
     }
 
     /** 按 [LedgerEntry.externalId] 删除：自动记账的通知里只带了外部单号，没有自增主键。 */
     suspend fun deleteByExternalId(context: Context, externalId: String): Int {
-        return transferMutex.withLock {
+        return LedgerSyncGate.withWriteLock {
             val dao = dao(context)
-            val removed = dao.deleteByExternalId(externalId)
+            val removed = dao.deleteByExternalId(externalId, System.currentTimeMillis())
             if (removed > 0) {
                 // 该入口不带自增主键，无法精确定位另一半；清除悬空的成对标记，
                 // 避免统计继续隐藏一条已经不存在的转账。
@@ -562,8 +663,10 @@ object LedgerRepository {
     }
 
     suspend fun clear(context: Context) {
-        dao(context).clear()
-        LedgerWidgetProvider.requestUpdate(context)
+        LedgerSyncGate.withWriteLock {
+            dao(context).softDeleteAll(System.currentTimeMillis())
+            LedgerWidgetProvider.requestUpdate(context)
+        }
     }
 
     fun parseTime(raw: String): Calendar? = AppDateFormats.parse(raw)

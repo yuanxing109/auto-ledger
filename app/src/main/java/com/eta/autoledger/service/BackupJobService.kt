@@ -11,6 +11,7 @@ import android.util.Log
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.data.BackupRunner
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -20,8 +21,8 @@ import kotlinx.coroutines.launch
  *
  * 使用 JobScheduler 而不是 WorkManager：这里只需要「周期跑一次、失败就算了」的语义，
  * 固定 Job id 4302，与 WorkManager 使用的 ID 段分离。
- * 周期设 6 小时，真正是否上传由 [BackupRunner.autoBackupIfDue] 判断（≥20 小时才传），
- * 这样系统把任务提前叫醒也不会把云端写满。
+ * 周期设 6 小时，真正是否执行由 [BackupRunner.autoBackupIfDue] 判断（≥20 小时才执行），
+ * 这样系统把任务提前叫醒也不会反复访问 WebDAV。
  */
 @SuppressLint("SpecifyJobSchedulerIdRange") // 固定 4302，避开 WorkManager 默认 JobScheduler ID 段
 class BackupJobService : JobService() {
@@ -31,11 +32,18 @@ class BackupJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         val app = applicationContext
         scope.launch {
-            val result = runCatching {
-                BackupRunner.autoBackupIfDue(app, AppPrefs.get(app))
-            }.getOrNull()
-            result?.let { if (!it.ok) Log.w(TAG, "定时备份失败：${it.message}") }
-            params?.let { jobFinished(it, false) }
+            try {
+                val result = BackupRunner.autoBackupIfDue(app, AppPrefs.get(app))
+                if (result != null && !result.ok) {
+                    Log.w(TAG, "定时同步失败：${result.message}")
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "定时同步异常", error)
+            } finally {
+                params?.let { jobFinished(it, false) }
+            }
         }
         return true
     }

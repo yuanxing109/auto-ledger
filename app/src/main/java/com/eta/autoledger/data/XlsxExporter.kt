@@ -45,14 +45,17 @@ object XlsxExporter {
         file.writeBytes(build(entries))
     }
 
-    fun build(entries: List<LedgerEntry>): ByteArray {
+    fun build(
+        entries: List<LedgerEntry>,
+        onRowProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+    ): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
             putEntry(zip, "[Content_Types].xml", CONTENT_TYPES)
             putEntry(zip, "_rels/.rels", ROOT_RELS)
             putEntry(zip, "xl/workbook.xml", WORKBOOK)
             putEntry(zip, "xl/_rels/workbook.xml.rels", WORKBOOK_RELS)
-            putEntry(zip, "xl/worksheets/sheet1.xml", sheetXml(entries))
+            putEntry(zip, "xl/worksheets/sheet1.xml", sheetXml(entries, onRowProgress))
         }
         return out.toByteArray()
     }
@@ -63,7 +66,10 @@ object XlsxExporter {
         zip.closeEntry()
     }
 
-    private fun sheetXml(entries: List<LedgerEntry>): String = buildString {
+    private fun sheetXml(
+        entries: List<LedgerEntry>,
+        onRowProgress: (processed: Int, total: Int) -> Unit,
+    ): String = buildString {
         append(DECL)
         append("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
         append("<cols>")
@@ -89,6 +95,7 @@ object XlsxExporter {
             append(textCell("F", row, entry.note))
             append(textCell("G", row, entry.source))
             append("</row>")
+            onRowProgress(index + 1, entries.size)
         }
         append("</sheetData></worksheet>")
     }

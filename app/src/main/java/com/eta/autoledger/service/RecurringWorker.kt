@@ -113,9 +113,17 @@ class RecurringWorker(
                 externalId = RecurringExternalIds.generate(template.id, today),
                 isRecurring = false,
                 recurringRule = null,
+                updatedAt = 0L,
+                isDeleted = false,
             )
-            val rowId = runCatching { dao.insertAll(listOf(entry)) }.getOrNull()?.firstOrNull() ?: -1L
-            if (rowId > 0) generated += entry
+            val rowId = try {
+                LedgerRepository.add(context, entry)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                -1L
+            }
+            if (rowId > 0L) generated += entry
         }
 
         if (generated.isNotEmpty()) notifyGenerated(context, generated)

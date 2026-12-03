@@ -5,6 +5,9 @@ import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.network.AiClient
 import kotlin.math.abs
 import kotlin.math.max
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * 导入去重：先按「金额相同 + 时间相近」在本地挑出疑似重复，再用 AI 语义判定，
@@ -63,6 +66,27 @@ object ImportDedup {
 
     data class CommitResult(val added: Int, val merged: Int, val skipped: Int)
 
+    internal data class CommitPlan(
+        val updates: List<LedgerEntry>,
+        val inserts: List<LedgerEntry>,
+        val skipped: Int,
+    )
+
+    data class DecisionSummary(
+        val added: Int,
+        val merged: Int,
+        val skipped: Int,
+    ) {
+        val hasWrites: Boolean get() = added > 0 || merged > 0
+
+        val actionText: String
+            get() = buildString {
+                append("导入 ").append(added).append(" 条")
+                if (merged > 0) append("，合并 ").append(merged).append(" 条")
+                append("，跳过 ").append(skipped).append(" 条")
+            }
+    }
+
     /** 时间戳缺失的账目先补上，否则时间窗比较永远对不上。 */
     fun stamp(entry: LedgerEntry): LedgerEntry {
         if (entry.timeMillis > 0L) return entry
@@ -71,39 +95,61 @@ object ImportDedup {
         return entry.copy(timeMillis = millis)
     }
 
-    suspend fun plan(context: Context, incoming: List<LedgerEntry>, aiCheck: Boolean = true): Plan {
+    suspend fun plan(
+        context: Context,
+        incoming: List<LedgerEntry>,
+        aiCheck: Boolean = true,
+        onCheckProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+        onAiProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+    ): Plan {
+        if (incoming.isEmpty()) return Plan(emptyList(), emptyList(), 0)
         val dao = LedgerRepository.dao(context)
         val fresh = mutableListOf<LedgerEntry>()
         val suspects = mutableListOf<Suspect>()
         val claimed = HashSet<Long>()
         val seen = HashSet<String>()
         // 库里已有的外部单号：CSV 再导一遍时这些行是「老数据」，不必进候选比对。
-        val existingIds = runCatching {
+        val existingIds = try {
             dao.importRows().mapNotNull { it.externalId }.toHashSet()
-        }.getOrDefault(HashSet())
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            HashSet()
+        }
         val looseSince = System.currentTimeMillis() - LOOSE_LOOKBACK_MS
+        val stamped = incoming.map(::stamp)
+        val earliest = stamped.minOf { it.timeMillis } - WINDOW_MS
+        val latest = stamped.maxOf { it.timeMillis } + WINDOW_MS
+        val candidatesByAmount = dao.importDedupCandidates(earliest, latest)
+            .groupBy { candidateKey(it.type, it.amount) }
         var skipped = 0
-        for (raw in incoming) {
-            val entry = stamp(raw)
+
+        stamped.forEachIndexed { index, entry ->
+            currentCoroutineContext().ensureActive()
+            onCheckProgress(index, stamped.size)
             val fingerprint = fileIdentity(entry)
             // 老数据：外部单号已经在库里，直接跳过（重复导入同一份 CSV 就靠这条兜住）
             val ext = entry.externalId
             if (!ext.isNullOrBlank() && existingIds.contains(ext)) {
                 skipped++
-                continue
+                onCheckProgress(index + 1, stamped.size)
+                return@forEachIndexed
             }
             // 只跳过同一文件里逐字段完全相同的行。同分钟同金额的两笔真实交易必须都保留。
             if (!seen.add(fingerprint)) {
                 skipped++
-                continue
+                onCheckProgress(index + 1, stamped.size)
+                return@forEachIndexed
             }
-            val candidates = dao.nearbySameAmount(
-                entry.type,
-                entry.amount - AMOUNT_EPS,
-                entry.amount + AMOUNT_EPS,
-                entry.timeMillis - WINDOW_MS,
-                entry.timeMillis + WINDOW_MS,
-            )
+            val candidates = candidateKeys(entry.type, entry.amount)
+                .asSequence()
+                .flatMap { key -> candidatesByAmount[key].orEmpty().asSequence() }
+                .filter { candidate ->
+                    abs(candidate.timeMillis - entry.timeMillis) <= WINDOW_MS &&
+                        abs(candidate.amount - entry.amount) <= AMOUNT_EPS
+                }
+                .sortedWith(compareBy<LedgerEntry> { it.timeMillis }.thenBy { it.id })
+                .toList()
             var best: LedgerEntry? = null
             var bestRank = Double.NEGATIVE_INFINITY
             var bestScore = 0.0
@@ -135,23 +181,36 @@ object ImportDedup {
                     ),
                 )
             }
+            onCheckProgress(index + 1, stamped.size)
         }
-        if (aiCheck && suspects.isNotEmpty()) aiVerdicts(context, suspects)
+        if (aiCheck && suspects.isNotEmpty()) {
+            aiVerdicts(context, suspects, onAiProgress)
+        }
         return Plan(fresh = fresh, suspects = suspects, skipped = skipped)
     }
 
     /** 只把「本地判断不够确定」的几条交给模型，避免一次导入打满请求。 */
-    private fun aiVerdicts(context: Context, suspects: MutableList<Suspect>) {
+    private suspend fun aiVerdicts(
+        context: Context,
+        suspects: MutableList<Suspect>,
+        onProgress: (processed: Int, total: Int) -> Unit,
+    ) {
         val prefs = AppPrefs.get(context)
         if (prefs.aiBaseUrl.isBlank() || prefs.aiModel.isBlank()) return
-        var used = 0
-        for (index in suspects.indices) {
-            if (used >= AI_LIMIT) break
+        val targets = suspects.indices.filter { index ->
             val suspect = suspects[index]
-            if (suspect.nameScore >= AI_CONFIDENT_SCORE && suspect.minutesApart <= 5) continue
-            used++
-            val verdict = askModel(prefs, suspect) ?: continue
-            suspects[index] = suspect.copy(aiVerdict = verdict.first, aiNote = verdict.second)
+            suspect.nameScore < AI_CONFIDENT_SCORE || suspect.minutesApart > 5
+        }.take(AI_LIMIT)
+        if (targets.isEmpty()) return
+        onProgress(0, targets.size)
+        targets.forEachIndexed { position, index ->
+            currentCoroutineContext().ensureActive()
+            val suspect = suspects[index]
+            val verdict = askModel(prefs, suspect)
+            if (verdict != null) {
+                suspects[index] = suspect.copy(aiVerdict = verdict.first, aiNote = verdict.second)
+            }
+            onProgress(position + 1, targets.size)
         }
     }
 
@@ -163,7 +222,13 @@ object ImportDedup {
             "B：" + suspect.incoming.time + " · " + suspect.incoming.note + " · " +
             suspect.incoming.category + " · " + suspect.incoming.amount + " 元（" +
             suspect.incoming.source + "）"
-        val answer = runCatching { AiClient.textCompletion(prefs, prompt, 8) }.getOrNull() ?: return null
+        val answer = try {
+            AiClient.textCompletion(prefs, prompt, 8)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return null
+        }
         val text = answer.uppercase()
         val verdict = when {
             text.contains("YES") -> true
@@ -175,26 +240,34 @@ object ImportDedup {
         return Pair(verdict, answer.trim().take(40))
     }
 
-    suspend fun commit(context: Context, plan: Plan, decisions: List<Action>): CommitResult {
-        val keep = mutableListOf<LedgerEntry>()
-        keep.addAll(plan.fresh)
-        var merged = 0
+    suspend fun commit(
+        context: Context,
+        plan: Plan,
+        decisions: List<Action>,
+        onWriteProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+    ): CommitResult {
+        val batch = prepareCommit(plan, decisions)
+        val added = LedgerRepository.commitImportBatch(
+            context = context,
+            updates = batch.updates,
+            inserts = batch.inserts,
+            onProgress = onWriteProgress,
+        )
+        return CommitResult(added = added, merged = batch.updates.size, skipped = batch.skipped)
+    }
+
+    internal fun prepareCommit(plan: Plan, decisions: List<Action>): CommitPlan {
+        val keep = mutableListOf<LedgerEntry>().apply { addAll(plan.fresh) }
+        val merge = mutableListOf<LedgerEntry>()
         var skipped = 0
         plan.suspects.forEachIndexed { index, suspect ->
             when (decisions.getOrElse(index) { Action.SKIP }) {
                 Action.KEEP -> keep.add(suspect.incoming)
                 Action.SKIP -> skipped++
-                Action.MERGE -> {
-                    LedgerRepository.update(context, mergeInto(suspect.existing, suspect.incoming))
-                    merged++
-                }
+                Action.MERGE -> merge.add(mergeInto(suspect.existing, suspect.incoming))
             }
         }
-        // 预览阶段已经完成模糊判重。用户确认保留的行的身份必须在这里保持完整，
-        // 不能再退回到「时间 + 金额 + 收支」三段指纹而被误吞。
-        val added = if (keep.isEmpty()) 0 else LedgerRepository.addImportedFromPlan(context, keep)
-        LedgerRepository.releaseInvalidTransferPairs(context)
-        return CommitResult(added = added, merged = merged, skipped = skipped)
+        return CommitPlan(updates = merge, inserts = keep, skipped = skipped)
     }
 
     /** 合并时保留库里那条的身份（id / 来源 / 时间），只把更完整的描述补进去。 */
@@ -229,7 +302,25 @@ object ImportDedup {
         )
     }
 
-    fun decisions(plan: Plan, action: Action): List<Action> = List(plan.suspects.size) { action }
+    fun decisions(
+        plan: Plan,
+        globalAction: Action,
+        overrides: Map<Int, Action> = emptyMap(),
+    ): List<Action> = List(plan.suspects.size) { index -> overrides[index] ?: globalAction }
+
+    fun summarize(plan: Plan, decisions: List<Action>): DecisionSummary {
+        var added = plan.fresh.size
+        var merged = 0
+        var skipped = 0
+        plan.suspects.forEachIndexed { index, _ ->
+            when (decisions.getOrElse(index) { Action.SKIP }) {
+                Action.KEEP -> added++
+                Action.MERGE -> merged++
+                Action.SKIP -> skipped++
+            }
+        }
+        return DecisionSummary(added = added, merged = merged, skipped = skipped)
+    }
 
     /** 文件内身份：精确时间、金额、方向、备注、分类、子类与来源都相同才算同一行。 */
     internal fun fileIdentity(entry: LedgerEntry): String = buildString {
@@ -298,4 +389,14 @@ object ImportDedup {
         for (i in 0 until text.length - 1) set.add(text.substring(i, i + 2))
         return set
     }
+
+    private fun candidateKey(type: String, amount: Double): String =
+        candidateKey(type, FingerprintCodec.amountFen(amount))
+
+    private fun candidateKeys(type: String, amount: Double): List<String> {
+        val fen = FingerprintCodec.amountFen(amount)
+        return listOf(fen - 1L, fen, fen + 1L).map { candidateKey(type, it) }
+    }
+
+    private fun candidateKey(type: String, fen: Long): String = type + '|' + fen
 }

@@ -22,7 +22,9 @@ class ReportDetailQueryTest {
                     "sub_category TEXT," +
                     "timestamp INTEGER NOT NULL," +
                     "is_recurring INTEGER NOT NULL DEFAULT 0," +
-                    "is_transfer INTEGER NOT NULL DEFAULT 0)",
+                    "is_transfer INTEGER NOT NULL DEFAULT 0," +
+                    "updated_at INTEGER NOT NULL DEFAULT 0," +
+                    "is_deleted INTEGER NOT NULL DEFAULT 0)",
             )
             statement.executeUpdate(
                 "INSERT INTO Bill(id,type,category,sub_category,timestamp,is_recurring,is_transfer) VALUES " +

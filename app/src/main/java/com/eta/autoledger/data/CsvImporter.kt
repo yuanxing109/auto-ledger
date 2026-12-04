@@ -6,10 +6,52 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
-import java.time.LocalDateTime
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
-import java.util.Calendar
+import java.time.ZoneOffset
 import java.util.Locale
+import kotlin.math.abs
+
+enum class ExcelDateSystem {
+    D1900,
+    D1904,
+}
+
+enum class RowIssueSeverity {
+    INFO,
+    WARNING,
+    ERROR,
+}
+
+data class RowIssue(
+    val physicalRow: Int,
+    val column: String?,
+    val rawValue: String?,
+    val code: String,
+    val severity: RowIssueSeverity,
+)
+
+data class ParseResult(
+    val entries: List<LedgerEntry>,
+    val issues: List<RowIssue>,
+    val usedTimezones: Map<Int, String> = emptyMap(),
+    val signedAmounts: Map<Int, Double> = emptyMap(),
+)
+
+object RowIssueCode {
+    const val UNCLOSED_QUOTE = "UNCLOSED_QUOTE"
+    const val MALFORMED_QUOTE = "MALFORMED_QUOTE"
+    const val EMPTY_ROW = "EMPTY_ROW"
+    const val NON_TRANSACTION_ROW = "NON_TRANSACTION_ROW"
+    const val REJECTED_STATUS = "REJECTED_STATUS"
+    const val COLUMN_COUNT_MISMATCH = "COLUMN_COUNT_MISMATCH"
+    const val MISSING_TIME = "MISSING_TIME"
+    const val INVALID_AMOUNT = "INVALID_AMOUNT"
+    const val MISSING_DIRECTION = "MISSING_DIRECTION"
+    const val DIRECTION_CONFLICT = "DIRECTION_CONFLICT"
+    const val FORMAT_MISMATCH = "FORMAT_MISMATCH"
+}
 
 /**
  * CSV / TSV 导入器。
@@ -25,17 +67,20 @@ object CsvImporter {
     private const val MAX_SOURCE_LENGTH = 40
 
     private val absoluteDateTimeRegex = Regex(
-        """(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?""",
+        """(?<!\d)(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(Z|[+-]\d{2}:?\d{2}))?""",
     )
     private val compactDateTimeRegex = Regex(
         """(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:([01]\d|2[0-3])([0-5]\d)([0-5]\d))?""",
     )
     private val amountCellRegex = Regex(
-        """^(?:人民币|CNY|RMB)?\s*[+-]?\s*[¥￥]?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?)\s*(?:元)?$""",
+        """^(?:人民币|CNY|RMB)?\s*(?:[¥￥]\s*)?([+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2})?)\s*(?:元)?$""",
         RegexOption.IGNORE_CASE,
     )
     private val decimalAmountRegex = Regex(
-        """(?<![\d.,])((?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2}))(?![\d.])""",
+        """(?<![\d.,])([+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.\d{1,2}))(?![\d.])""",
+    )
+    private val timeOnlyRegex = Regex(
+        """^\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(Z|[+-]\d{2}:?\d{2})?\s*$""",
     )
     private val longNumberRegex = Regex("""\d{10,}""")
     private val bracketTextRegex = Regex("""【([^】]{2,80})】""")
@@ -88,6 +133,7 @@ object CsvImporter {
     private val nonAmountColumnHintRegex = Regex(
         """余额|优惠|手续费|可用额度|剩余|积分|数量|尾号|卡号|账号|订单号|单号|状态|支付方式""",
     )
+    private val amountPenaltyRegex = Regex("""优惠|折扣|手续费|服务费|余额|可用|赠|返|退款""")
     private val timeColumnHintRegex = Regex("""时间|日期|date|time""", RegexOption.IGNORE_CASE)
     private val amountColumnHintRegex = Regex("""金额|发生额|收支金额|交易额|amount""", RegexOption.IGNORE_CASE)
     private val categoryColumnHintRegex = Regex("""分类|category""", RegexOption.IGNORE_CASE)
@@ -102,7 +148,15 @@ object CsvImporter {
         GENERIC,
     }
 
-    private data class CsvRecord(val cells: List<String>)
+    private data class CsvRecord(
+        val cells: List<String>,
+        val physicalRow: Int,
+    )
+
+    private data class RecordParseOutcome(
+        val records: List<CsvRecord>,
+        val issues: List<RowIssue>,
+    )
     private data class TableLayout(
         val width: Int,
         val headerIndex: Int?,
@@ -116,20 +170,40 @@ object CsvImporter {
         val typeIndex: Int? = null,
         val noteIndex: Int? = null,
     )
-    private data class TimeEvidence(val millis: Long, val cellIndex: Int?)
+    private data class TimeEvidence(
+        val millis: Long,
+        val cellIndexes: Set<Int>,
+        val usedTimezone: String,
+    )
     private data class AmountEvidence(
         val amount: Double,
+        val signedAmount: SignedAmount,
         val cellIndex: Int,
         val hasCurrencyMarker: Boolean,
+    )
+    private data class SignedAmount(
+        val value: Double,
+        val hasExplicitSign: Boolean,
+    )
+    private data class DateParts(
+        val date: LocalDate?,
+        val time: LocalTime?,
+        val offset: ZoneOffset?,
     )
 
     /**
      * 把账单文件字节解码成文本。
      *
-     * 判定顺序：UTF-8 BOM -> 严格 UTF-8 -> GB18030（兼容 GBK / GB2312）。
+     * 判定顺序：UTF-16 BOM -> UTF-8 BOM -> 严格 UTF-8 -> GB18030（兼容 GBK / GB2312）。
      */
     fun decode(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
         if (bytes.size >= 3 &&
             bytes[0] == 0xEF.toByte() &&
             bytes[1] == 0xBB.toByte() &&
@@ -156,14 +230,24 @@ object CsvImporter {
     fun parse(
         raw: String,
         onRowProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
-    ): List<LedgerEntry> {
+    ): List<LedgerEntry> = parseDetailed(raw, onRowProgress).entries
+
+    fun parseDetailed(
+        raw: String,
+        onRowProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+        dateSystem: ExcelDateSystem = ExcelDateSystem.D1900,
+    ): ParseResult {
         val text = raw.trim('\uFEFF')
-        if (text.isBlank()) return emptyList()
+        if (text.isBlank()) return ParseResult(emptyList(), emptyList())
 
         val delimiter = detectDelimiter(text)
         val profile = detectProfile(text)
         val result = mutableListOf<LedgerEntry>()
-        val records = parseRecords(text, delimiter)
+        val recordOutcome = parseRecords(text, delimiter)
+        val records = recordOutcome.records
+        val issues = recordOutcome.issues.toMutableList()
+        val usedTimezones = mutableMapOf<Int, String>()
+        val signedAmounts = mutableMapOf<Int, Double>()
         val layout = inferTableLayout(records)
         val columns = inferColumnSemantics(records, layout)
         val timeColumnIndexes = columns.timeIndexes
@@ -171,26 +255,83 @@ object CsvImporter {
         val dataRecords = records.drop(layout.firstDataIndex)
         dataRecords.forEachIndexed { index, record ->
             onRowProgress(index, dataRecords.size)
+            val physicalRow = record.physicalRow
             val cells = record.cells
             val populatedCells = cells.filter { it.isNotBlank() }
-            if (populatedCells.isEmpty()) return@forEachIndexed
-            val line = populatedCells.joinToString(" ")
-            if (line.contains("--------") || cells.any { it.contains("不计收支") || it.contains("中性") }) {
+            if (populatedCells.isEmpty()) {
+                issues += RowIssue(
+                    physicalRow = physicalRow,
+                    column = null,
+                    rawValue = null,
+                    code = RowIssueCode.EMPTY_ROW,
+                    severity = RowIssueSeverity.WARNING,
+                )
                 return@forEachIndexed
             }
-            if (cells.any(::isRejectedStatus)) return@forEachIndexed
+            if (layout.headerIndex != null && cells.size != layout.width) {
+                issues += RowIssue(
+                    physicalRow = physicalRow,
+                    column = null,
+                    rawValue = cells.joinToString("|"),
+                    code = RowIssueCode.COLUMN_COUNT_MISMATCH,
+                    severity = RowIssueSeverity.WARNING,
+                )
+            }
+            val line = populatedCells.joinToString(" ")
+            if (line.contains("--------") || cells.any { it.contains("不计收支") || it.contains("中性") }) {
+                issues += RowIssue(
+                    physicalRow = physicalRow,
+                    column = null,
+                    rawValue = line,
+                    code = RowIssueCode.NON_TRANSACTION_ROW,
+                    severity = RowIssueSeverity.WARNING,
+                )
+                return@forEachIndexed
+            }
+            val rejectedStatus = cells.firstOrNull(::isRejectedStatus)
+            if (rejectedStatus != null) {
+                issues += RowIssue(
+                    physicalRow = physicalRow,
+                    column = null,
+                    rawValue = rejectedStatus,
+                    code = RowIssueCode.REJECTED_STATUS,
+                    severity = RowIssueSeverity.WARNING,
+                )
+                return@forEachIndexed
+            }
 
             // 时间必须来自这一条记录本身。缺少时间时宁可跳过，也不使用导入时的当前时间。
-            val time = parseRowTime(cells, line, timeColumnIndexes) ?: return@forEachIndexed
-            val amountSearchLine = time.cellIndex
-                ?.takeIf { populatedCells.size > 1 }
-                ?.let { index -> line.replace(cells[index], " ") }
-                ?: line
+            val time = parseRowTime(cells, line, timeColumnIndexes, dateSystem)
+            if (time == null) {
+                issues += RowIssue(
+                    physicalRow = physicalRow,
+                    column = timeColumnIndexes.sorted()
+                        .joinToString("|") { columnLabel(records, layout, it) ?: "col${it + 1}" }
+                        .takeIf(String::isNotBlank),
+                    rawValue = timeColumnIndexes.sorted()
+                        .mapNotNull { cells.getOrNull(it) }
+                        .joinToString("|")
+                        .ifBlank { line },
+                    code = RowIssueCode.MISSING_TIME,
+                    severity = RowIssueSeverity.ERROR,
+                )
+                return@forEachIndexed
+            }
+            usedTimezones[physicalRow] = time.usedTimezone
+            val amountSearchLine = if (time.cellIndexes.isNotEmpty() && populatedCells.size > time.cellIndexes.size) {
+                time.cellIndexes.sorted().fold(line) { current, cellIndex ->
+                    cells.getOrNull(cellIndex)?.let { value -> current.replaceFirst(value, " ") } ?: current
+                }
+            } else {
+                line
+            }
             val explicitDirection = columns.typeIndex
                 ?.let { cells.getOrNull(it) }
                 ?.let(::parseTypeColumnValue)
                 ?: parseExplicitDirection(cells)
-            val heuristicDirection = explicitDirection ?: inferDirectionFromLine(line)
+            val directedType = columns.typeIndex
+                ?.let { cells.getOrNull(it) }
+                ?.let(::parseTypeColumnValue)
             val categoryHints = if (columns.categoryIndex != null) {
                 columns.categoryIndex
                     .let { cells.getOrNull(it) }
@@ -202,25 +343,77 @@ object CsvImporter {
             }
             val naturalEngineBill = NotificationRules.parseImportedRow(line, time.millis, categoryHints)
             // 表格里的明确金额列是权威来源。备注中的门店编号、订单号、余额不能覆盖它。
-            val amount = if (columns.amountIndex != null) {
+            val signedAmount = if (columns.amountIndex != null) {
+                val rawAmount = cells.getOrNull(columns.amountIndex)
                 cells.getOrNull(columns.amountIndex)
-                    ?.let(::parseStrictAmountCell)
-                    ?: return@forEachIndexed
+                    ?.let(::parseStrictSignedAmountCell)
+                    ?: run {
+                        issues += RowIssue(
+                            physicalRow = physicalRow,
+                            column = columnLabel(records, layout, columns.amountIndex),
+                            rawValue = rawAmount,
+                            code = RowIssueCode.INVALID_AMOUNT,
+                            severity = RowIssueSeverity.ERROR,
+                        )
+                        return@forEachIndexed
+                    }
             } else {
-                naturalEngineBill?.amount
-                    ?: parseAmountFromCells(cells, time.cellIndex, nonAmountColumnIndexes)
-                    ?: parseAmountFromLine(amountSearchLine)
-                    ?: return@forEachIndexed
+                naturalEngineBill?.amount?.let { SignedAmount(it, false) }
+                    ?: parseAmountFromCells(cells, time.cellIndexes, nonAmountColumnIndexes)?.signedAmount
+                    ?: parseSignedAmountFromLine(amountSearchLine)
+                    ?: run {
+                        issues += RowIssue(
+                            physicalRow = physicalRow,
+                            column = null,
+                            rawValue = line,
+                            code = RowIssueCode.INVALID_AMOUNT,
+                            severity = RowIssueSeverity.ERROR,
+                        )
+                        return@forEachIndexed
+                    }
             }
+            val amount = abs(signedAmount.value)
+            val signedDirection = when {
+                signedAmount.value < 0.0 -> "expense"
+                signedAmount.hasExplicitSign && signedAmount.value > 0.0 -> "income"
+                else -> null
+            }
+            if (
+                directedType in setOf("income", "expense") &&
+                signedDirection != null &&
+                directedType != signedDirection
+            ) {
+                issues += RowIssue(
+                    physicalRow = physicalRow,
+                    column = columnLabel(records, layout, columns.typeIndex),
+                    rawValue = "amount=${columns.amountIndex?.let(cells::getOrNull)}, type=${cells.getOrNull(columns.typeIndex ?: -1)}",
+                    code = RowIssueCode.DIRECTION_CONFLICT,
+                    severity = RowIssueSeverity.ERROR,
+                )
+                signedAmounts[physicalRow] = signedAmount.value
+                return@forEachIndexed
+            }
+            val typeHint = directedType ?: signedDirection
             val engineBill = naturalEngineBill ?: NotificationRules.parseImportedRow(
-                buildEngineText(line, amount, heuristicDirection),
+                buildEngineText(line, amount, typeHint),
                 time.millis,
                 categoryHints,
             )
-            val type = explicitDirection
+            val type = directedType
+                ?: signedDirection
+                ?: explicitDirection
                 ?: engineBill?.type
-                ?: heuristicDirection
-                ?: return@forEachIndexed
+                ?: inferDirectionFromLine(line)
+                ?: run {
+                    issues += RowIssue(
+                        physicalRow = physicalRow,
+                        column = columnLabel(records, layout, columns.typeIndex),
+                        rawValue = line,
+                        code = RowIssueCode.MISSING_DIRECTION,
+                        severity = RowIssueSeverity.ERROR,
+                    )
+                    return@forEachIndexed
+                }
             val category = parseCategory(profile, cells, columns, engineBill, line, type)
             val subCategory = columns.subCategoryIndex
                 ?.let { cells.getOrNull(it) }
@@ -233,6 +426,7 @@ object CsvImporter {
                 ?: cleanImportNote(profile, cells, line, category, subCategory, type)
             val source = parseSource(profile, cells)
             val externalId = parseExternalId(profile, cells)
+            signedAmounts[physicalRow] = signedAmount.value
 
             result += LedgerEntry(
                 id = 0L,
@@ -249,7 +443,12 @@ object CsvImporter {
             )
         }
         onRowProgress(dataRecords.size, dataRecords.size)
-        return result
+        return ParseResult(
+            entries = result,
+            issues = issues,
+            usedTimezones = usedTimezones,
+            signedAmounts = signedAmounts,
+        )
     }
 
     /** 无预览的直连导入，保留给备份恢复等不需要交互的路径。 */
@@ -264,8 +463,8 @@ object CsvImporter {
         entries.forEachIndexed { index, entry ->
             appendLine(
                 listOf(
-                    entry.id,
-                    entry.type,
+                    escapeCsv(entry.id.toString()),
+                    escapeCsv(entry.type),
                     escapeCsv(entry.category),
                     escapeCsv(entry.subCategory.orEmpty()),
                     String.format(Locale.ROOT, "%.2f", entry.amount),
@@ -278,11 +477,16 @@ object CsvImporter {
         }
     }
 
-    /** 分别用两种分隔符解析，选择字段结构更稳定的一种。 */
+    /** 分别用 Tab、逗号和分号解析，选择字段结构更稳定的分隔符。 */
     private fun detectDelimiter(raw: String): Char {
-        val tabScore = delimiterScore(parseRecords(raw, '\t'))
-        val commaScore = delimiterScore(parseRecords(raw, ','))
-        return if (tabScore > 0 && tabScore >= commaScore) '\t' else ','
+        val tabScore = delimiterScore(parseRecords(raw, '\t', collectIssues = false).records)
+        val commaScore = delimiterScore(parseRecords(raw, ',', collectIssues = false).records)
+        val semicolonScore = delimiterScore(parseRecords(raw, ';', collectIssues = false).records)
+        return when {
+            tabScore > 0 && tabScore >= commaScore && tabScore >= semicolonScore -> '\t'
+            semicolonScore > 0 && semicolonScore > commaScore -> ';'
+            else -> ','
+        }
     }
 
     private fun delimiterScore(records: List<CsvRecord>): Int {
@@ -298,26 +502,13 @@ object CsvImporter {
         return modeRows * 10 + multiColumnRows * 2 - inconsistentRows * 3
     }
 
-    private fun inferTimeColumnIndexes(records: List<CsvRecord>, layout: TableLayout): Set<Int> {
-        if (records.isEmpty()) return emptySet()
-        return records
-            .subList(0, layout.firstDataIndex)
-            .filter { it.cells.size == layout.width }
-            .flatMap { record ->
-                record.cells.mapIndexedNotNull { index, cell ->
-                    index.takeIf { timeColumnHintRegex.containsMatchIn(cell) }
-                }
-            }
-            .toSet()
-    }
-
     private fun inferColumnSemantics(records: List<CsvRecord>, layout: TableLayout): ColumnSemantics {
         val header = layout.headerIndex
             ?.let(records::getOrNull)
             ?.cells
             ?: return ColumnSemantics()
         val time = header.indices.filter { timeColumnHintRegex.containsMatchIn(header[it]) }.toSet()
-        val amount = header.indexOfFirst { amountColumnHintRegex.containsMatchIn(it) }.takeIf { it >= 0 }
+        val amount = chooseAmountColumn(header)
         val subCategory = header.indexOfFirst { subCategoryColumnHintRegex.containsMatchIn(it) }.takeIf { it >= 0 }
         val category = header.indices.firstOrNull { index ->
             index != subCategory && categoryColumnHintRegex.containsMatchIn(header[index])
@@ -325,6 +516,30 @@ object CsvImporter {
         val type = header.indexOfFirst { typeColumnHintRegex.containsMatchIn(it) }.takeIf { it >= 0 }
         val note = inferNoteColumnIndex(header)
         return ColumnSemantics(time, amount, category, subCategory, type, note)
+    }
+
+    private fun chooseAmountColumn(header: List<String>): Int? {
+        return header.indices
+            .mapNotNull { index ->
+                val value = header[index].trim()
+                if (!amountColumnHintRegex.containsMatchIn(value)) return@mapNotNull null
+                val normalized = value.lowercase(Locale.ROOT)
+                var score = 10
+                if (normalized == "金额" || normalized == "amount") score += 100
+                if (
+                    normalized.contains("交易金额") ||
+                    normalized.contains("发生额") ||
+                    normalized.contains("收支金额") ||
+                    normalized.contains("交易额")
+                ) {
+                    score += 60
+                }
+                if (amountPenaltyRegex.containsMatchIn(normalized)) score -= 120
+                index to score
+            }
+            .filter { (_, score) -> score > 0 }
+            .maxWithOrNull(compareBy<Pair<Int, Int>> { it.second }.thenByDescending { it.first })
+            ?.first
     }
 
     private fun inferNoteColumnIndex(header: List<String>): Int? {
@@ -390,36 +605,67 @@ object CsvImporter {
     }
 
     /** RFC 4180 风格的记录级解析：支持引号内换行、逗号、Tab 和双引号转义。 */
-    private fun parseRecords(raw: String, delimiter: Char): List<CsvRecord> {
+    private fun parseRecords(
+        raw: String,
+        delimiter: Char,
+        collectIssues: Boolean = true,
+    ): RecordParseOutcome {
         val records = mutableListOf<CsvRecord>()
+        val issues = mutableListOf<RowIssue>()
         val cells = mutableListOf<String>()
         val current = StringBuilder()
         var inQuotes = false
         var atFieldStart = true
         var afterClosingQuote = false
-        var malformed = false
+        var malformedCode: String? = null
+        var physicalRow = 1
+        var recordStartRow = 1
+        var rowCount = 0
+        var cellCount = 0L
         var i = 0
 
         fun finishCell() {
+            cellCount++
+            ImportLimitChecks.requireCells(cellCount)
             cells += cleanCell(current.toString())
             current.clear()
             atFieldStart = true
             afterClosingQuote = false
         }
 
+        fun resetRecord() {
+            cells.clear()
+            current.clear()
+            inQuotes = false
+            atFieldStart = true
+            afterClosingQuote = false
+            malformedCode = null
+            recordStartRow = physicalRow
+        }
+
         fun finishRecord() {
-            if (malformed) {
-                cells.clear()
-                current.clear()
-                inQuotes = false
-                atFieldStart = true
-                afterClosingQuote = false
-                malformed = false
+            if (malformedCode != null) {
+                rowCount++
+                ImportLimitChecks.requireRows(rowCount)
+                if (collectIssues) {
+                    issues += RowIssue(
+                        physicalRow = recordStartRow,
+                        column = null,
+                        rawValue = current.toString(),
+                        code = malformedCode!!,
+                        severity = RowIssueSeverity.ERROR,
+                    )
+                }
+                resetRecord()
                 return
             }
             finishCell()
-            if (cells.any { it.isNotBlank() }) records += CsvRecord(cells.toList())
-            cells.clear()
+            if (cells.any { it.isNotBlank() }) {
+                rowCount++
+                ImportLimitChecks.requireRows(rowCount)
+                records += CsvRecord(cells.toList(), recordStartRow)
+            }
+            resetRecord()
         }
 
         while (i < raw.length) {
@@ -437,15 +683,42 @@ object CsvImporter {
                     inQuotes = true
                     atFieldStart = false
                 }
-                ch == '"' -> malformed = true
+                ch == '"' -> malformedCode = RowIssueCode.MALFORMED_QUOTE
                 ch == delimiter && !inQuotes -> finishCell()
                 (ch == '\r' || ch == '\n') && !inQuotes -> {
                     finishRecord()
+                    physicalRow++
+                    if (ch == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') i++
+                    recordStartRow = physicalRow
+                }
+                (ch == '\r' || ch == '\n') && inQuotes -> {
+                    val nextLineStart = if (ch == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') {
+                        i + 2
+                    } else {
+                        i + 1
+                    }
+                    if (looksLikeRecoveryBoundary(raw, nextLineStart, delimiter)) {
+                        if (collectIssues) {
+                            issues += RowIssue(
+                                physicalRow = recordStartRow,
+                                column = null,
+                                rawValue = current.toString(),
+                                code = RowIssueCode.UNCLOSED_QUOTE,
+                                severity = RowIssueSeverity.ERROR,
+                            )
+                        }
+                        physicalRow++
+                        resetRecord()
+                        i = nextLineStart
+                        continue
+                    }
+                    current.append('\n')
+                    physicalRow++
                     if (ch == '\r' && i + 1 < raw.length && raw[i + 1] == '\n') i++
                 }
                 afterClosingQuote && ch.isWhitespace() -> Unit
                 afterClosingQuote -> {
-                    malformed = true
+                    malformedCode = RowIssueCode.MALFORMED_QUOTE
                 }
                 else -> {
                     current.append(ch)
@@ -454,9 +727,35 @@ object CsvImporter {
             }
             i++
         }
-        if (inQuotes) malformed = true
-        if (current.isNotEmpty() || cells.isNotEmpty()) finishRecord()
-        return records
+        if (inQuotes) {
+            if (collectIssues) {
+                issues += RowIssue(
+                    physicalRow = recordStartRow,
+                    column = null,
+                    rawValue = current.toString(),
+                    code = RowIssueCode.UNCLOSED_QUOTE,
+                    severity = RowIssueSeverity.ERROR,
+                )
+            }
+        } else if (current.isNotEmpty() || cells.isNotEmpty()) {
+            finishRecord()
+        }
+        return RecordParseOutcome(records, issues)
+    }
+
+    private fun looksLikeRecoveryBoundary(raw: String, start: Int, delimiter: Char): Boolean {
+        if (start >= raw.length) return false
+        var end = start
+        while (end < raw.length && raw[end] != '\r' && raw[end] != '\n') end++
+        val line = raw.substring(start, end).trimStart('\uFEFF', ' ', '\t')
+        if (line.isBlank()) return false
+        val firstCell = line.substringBefore(delimiter).trim()
+        if (absoluteDateTimeRegex.find(firstCell)?.range?.first == 0) return true
+        if (compactDateTimeRegex.find(firstCell)?.range?.first == 0) return true
+        if (!line.contains(delimiter)) return false
+        val headerCells = line.split(delimiter)
+        return headerCells.any { timeColumnHintRegex.containsMatchIn(it) } &&
+            headerCells.any { amountColumnHintRegex.containsMatchIn(it) }
     }
 
     private fun cleanCell(raw: String): String = raw
@@ -473,139 +772,159 @@ object CsvImporter {
         cells: List<String>,
         line: String,
         timeColumnIndexes: Set<Int>,
+        dateSystem: ExcelDateSystem,
     ): TimeEvidence? {
-        // 表头明确指定时间列时，该列是权威来源。备注或摘要中更早出现的日期
-        // 不能因为排在前面就覆盖真实交易时间。
-        timeColumnIndexes.sorted().forEach { index ->
-            cells.getOrNull(index)?.let { value ->
-                absoluteTimeEvidence(value, index)?.let { return it }
-                compactTimeEvidence(value, index)?.let { return it }
-            }
+        val datedParts = timeColumnIndexes.sorted().mapNotNull { index ->
+            val value = cells.getOrNull(index)?.trim().orEmpty()
+            if (value.isEmpty()) return@mapNotNull null
+            val parts = absoluteDateParts(value) ?: compactDateParts(value) ?: timeOnlyParts(value)
+            parts?.let { index to it }
         }
-
-        // Excel 日期序列号必须同样遵守明确时间列优先，不能让备注里的文本日期抢跑。
+        val complete = datedParts.firstOrNull { it.second.date != null && it.second.time != null }
+        val datePart = complete ?: datedParts.firstOrNull { it.second.date != null }
+        val timePart = datedParts.firstOrNull { it.second.date == null && it.second.time != null }
         val serialCandidates = cells.mapIndexedNotNull { index, cell ->
-            val value = cell.trim()
-            if (!excelSerialRegex.matches(value)) return@mapIndexedNotNull null
-            val serial = value.toDoubleOrNull() ?: return@mapIndexedNotNull null
-            if (serial !in 20_000.0..80_000.0) return@mapIndexedNotNull null
-            index to serial
+            serialDateParts(cell.trim(), dateSystem)?.let { index to it }
         }
-        if (serialCandidates.size == 1) {
-            val (index, serial) = serialCandidates.single()
-            if (index in timeColumnIndexes) {
-                val strictAmountIndexes = cells.indices.filter { parseStrictAmountCell(cells[it]) != null }
-                if (strictAmountIndexes == listOf(index)) return null
-                val wholeDays = kotlin.math.floor(serial).toInt()
-                val fraction = serial - wholeDays
-                val base = Calendar.getInstance().apply {
-                    clear()
-                    set(1899, Calendar.DECEMBER, 30, 0, 0, 0)
-                }
-                val millis = base.timeInMillis +
-                    wholeDays * 86_400_000L +
-                    Math.round(fraction * 86_400_000.0)
-                return TimeEvidence(millis, index)
-            }
+        val strictAmountIndexes = cells.indices.filter { parseStrictAmountCell(cells[it]) != null }
+        val serialPart = serialCandidates.singleOrNull()
+            ?.takeIf { it.first in timeColumnIndexes }
+            ?.takeIf { strictAmountIndexes != listOf(it.first) }
+
+        val chosenDate = datePart?.second?.date ?: serialPart?.second?.date
+        if (chosenDate != null) {
+            val time = complete?.second?.time
+                ?: timePart?.second?.time
+                ?: serialPart?.second?.time
+                ?: LocalTime.MIDNIGHT
+            val offset = complete?.second?.offset
+                ?: datePart?.second?.offset
+                ?: timePart?.second?.offset
+            val indexes = listOfNotNull(complete?.first, datePart?.first, timePart?.first, serialPart?.first).toSet()
+            return timeEvidence(chosenDate, time, offset, indexes)
         }
 
-        // 表头声明了时间列但该列无法解析时，不得从备注里的日期兜底，
-        // 否则会把订单创建时间等无关日期当成交易时间。
+        // 表头声明了时间列但该列无法解析时，不得从备注里的日期兜底。
         if (timeColumnIndexes.isNotEmpty()) return null
 
-        absoluteDateTimeRegex.find(line)?.let { match ->
-            val groups = match.groupValues
-            val millis = epochMillis(
-                year = groups[1].toInt(),
-                month = groups[2].toInt(),
-                day = groups[3].toInt(),
-                hour = groups[4].toIntOrNull() ?: 0,
-                minute = groups[5].toIntOrNull() ?: 0,
-                second = groups[6].toIntOrNull() ?: 0,
-            ) ?: return null
-            val cellIndex = cells.indexOfFirst { absoluteDateTimeRegex.containsMatchIn(it) }
-                .takeIf { it >= 0 }
-            return TimeEvidence(millis, cellIndex)
+        absoluteDateParts(line)?.let { parts ->
+            val indexes = cells.indices.filter { absoluteDateTimeRegex.containsMatchIn(cells[it]) }.toSet()
+            val date = parts.date ?: return@let
+            return timeEvidence(
+                date,
+                parts.time ?: LocalTime.MIDNIGHT,
+                parts.offset,
+                indexes,
+            )
         }
 
-        // 一些订单号前 14 位就是 yyyyMMddHHmmss；这里只作为明确日期缺失后的次级来源。
-        compactDateTimeRegex.find(line)?.let { match ->
-            val groups = match.groupValues
-            val millis = epochMillis(
-                year = groups[1].toInt(),
-                month = groups[2].toInt(),
-                day = groups[3].toInt(),
-                hour = groups[4].toIntOrNull() ?: 0,
-                minute = groups[5].toIntOrNull() ?: 0,
-                second = groups[6].toIntOrNull() ?: 0,
-                validCompactYear = true,
-            ) ?: return null
-            val cellIndex = cells.indexOfFirst { compactDateTimeRegex.containsMatchIn(it) }
-                .takeIf { it >= 0 }
-            return TimeEvidence(millis, cellIndex)
+        compactDateParts(line)?.let { parts ->
+            val indexes = cells.indices.filter { compactDateTimeRegex.containsMatchIn(cells[it]) }.toSet()
+            val date = parts.date ?: return@let
+            return timeEvidence(
+                date,
+                parts.time ?: LocalTime.MIDNIGHT,
+                parts.offset,
+                indexes,
+            )
         }
         return null
     }
 
-    private fun absoluteTimeEvidence(value: String, cellIndex: Int): TimeEvidence? {
+    private fun absoluteDateParts(value: String): DateParts? {
         val match = absoluteDateTimeRegex.find(value) ?: return null
         val groups = match.groupValues
-        val millis = epochMillis(
-            year = groups[1].toInt(),
-            month = groups[2].toInt(),
-            day = groups[3].toInt(),
-            hour = groups[4].toIntOrNull() ?: 0,
-            minute = groups[5].toIntOrNull() ?: 0,
-            second = groups[6].toIntOrNull() ?: 0,
-        ) ?: return null
-        return TimeEvidence(millis, cellIndex)
+        val date = runCatching {
+            LocalDate.of(groups[1].toInt(), groups[2].toInt(), groups[3].toInt())
+        }.getOrNull() ?: return null
+        val time = if (groups[4].isNotBlank()) {
+            runCatching {
+                LocalTime.of(groups[4].toInt(), groups[5].toInt(), groups[6].toIntOrNull() ?: 0)
+            }.getOrNull()
+        } else {
+            null
+        }
+        return DateParts(date, time, parseOffset(groups[7]))
     }
 
-    private fun compactTimeEvidence(value: String, cellIndex: Int): TimeEvidence? {
+    private fun compactDateParts(value: String): DateParts? {
         val match = compactDateTimeRegex.find(value) ?: return null
         val groups = match.groupValues
-        val millis = epochMillis(
-            year = groups[1].toInt(),
-            month = groups[2].toInt(),
-            day = groups[3].toInt(),
-            hour = groups[4].toIntOrNull() ?: 0,
-            minute = groups[5].toIntOrNull() ?: 0,
-            second = groups[6].toIntOrNull() ?: 0,
-            validCompactYear = true,
-        ) ?: return null
-        return TimeEvidence(millis, cellIndex)
+        val year = groups[1].toInt()
+        if (year !in 2020..2030) return null
+        val date = runCatching {
+            LocalDate.of(year, groups[2].toInt(), groups[3].toInt())
+        }.getOrNull() ?: return null
+        val time = if (groups[4].isNotBlank()) {
+            runCatching {
+                LocalTime.of(groups[4].toInt(), groups[5].toInt(), groups[6].toIntOrNull() ?: 0)
+            }.getOrNull()
+        } else {
+            null
+        }
+        return DateParts(date, time, null)
     }
 
-    private fun epochMillis(
-        year: Int,
-        month: Int,
-        day: Int,
-        hour: Int,
-        minute: Int,
-        second: Int,
-        validCompactYear: Boolean = false,
-    ): Long? {
-        if (validCompactYear && year !in 2020..2030) return null
-        return runCatching {
-            LocalDateTime.of(year, month, day, hour, minute, second)
-                .atZone(ZoneId.systemDefault())
-                .toInstant()
-                .toEpochMilli()
-        }.getOrNull()
+    private fun timeOnlyParts(value: String): DateParts? {
+        val match = timeOnlyRegex.matchEntire(value) ?: return null
+        val groups = match.groupValues
+        val time = runCatching {
+            LocalTime.of(groups[1].toInt(), groups[2].toInt(), groups[3].toIntOrNull() ?: 0)
+        }.getOrNull() ?: return null
+        return DateParts(null, time, parseOffset(groups[4]))
+    }
+
+    private fun serialDateParts(value: String, dateSystem: ExcelDateSystem): DateParts? {
+        if (!excelSerialRegex.matches(value)) return null
+        val serial = value.toDoubleOrNull() ?: return null
+        if (serial !in 20_000.0..80_000.0) return null
+        val wholeDays = kotlin.math.floor(serial).toLong()
+        val fraction = serial - wholeDays
+        val base = when (dateSystem) {
+            ExcelDateSystem.D1900 -> LocalDate.of(1899, 12, 30)
+            ExcelDateSystem.D1904 -> LocalDate.of(1904, 1, 1)
+        }
+        val seconds = Math.round(fraction * 86_400.0).toInt().coerceIn(0, 86_399)
+        return DateParts(base.plusDays(wholeDays), LocalTime.ofSecondOfDay(seconds.toLong()), null)
+    }
+
+    private fun parseOffset(raw: String): ZoneOffset? = runCatching {
+        when {
+            raw == "Z" -> ZoneOffset.UTC
+            raw.matches(Regex("[+-]\\d{4}")) -> ZoneOffset.of(raw.substring(0, 3) + ":" + raw.substring(3))
+            raw.isNotBlank() -> ZoneOffset.of(raw)
+            else -> null
+        }
+    }.getOrNull()
+
+    private fun timeEvidence(
+        date: LocalDate,
+        time: LocalTime,
+        offset: ZoneOffset?,
+        cellIndexes: Set<Int>,
+    ): TimeEvidence {
+        val zone = offset ?: ZoneId.systemDefault()
+        val millis = date.atTime(time).atZone(zone).toInstant().toEpochMilli()
+        return TimeEvidence(
+            millis = millis,
+            cellIndexes = cellIndexes,
+            usedTimezone = zone.id,
+        )
     }
 
     private fun parseAmountFromCells(
         cells: List<String>,
-        excludedCellIndex: Int?,
+        excludedCellIndexes: Set<Int>,
         nonAmountColumnIndexes: Set<Int>,
-    ): Double? {
+    ): AmountEvidence? {
         val candidates = cells.mapIndexedNotNull { index, raw ->
-            if (index == excludedCellIndex || index in nonAmountColumnIndexes) return@mapIndexedNotNull null
-            val amount = parseStrictAmountCell(raw) ?: return@mapIndexedNotNull null
+            if (index in excludedCellIndexes || index in nonAmountColumnIndexes) return@mapIndexedNotNull null
+            val signedAmount = parseStrictSignedAmountCell(raw) ?: return@mapIndexedNotNull null
             val normalized = NotificationRules.normalize(raw)
             if (leadingZeroNumberRegex.matches(normalized)) return@mapIndexedNotNull null
             AmountEvidence(
-                amount = amount,
+                amount = abs(signedAmount.value),
+                signedAmount = signedAmount,
                 cellIndex = index,
                 hasCurrencyMarker = normalized.contains('¥') || normalized.contains('￥') ||
                     normalized.contains('元'),
@@ -618,34 +937,49 @@ object CsvImporter {
                     .thenBy { it.cellIndex },
             )
             .firstOrNull()
-            ?.amount
     }
 
     private fun parseStrictAmountCell(raw: String): Double? {
-        val match = amountCellRegex.matchEntire(NotificationRules.normalize(raw).trim()) ?: return null
-        return reasonableAmount(match.groupValues[1])
+        return parseStrictSignedAmountCell(raw)?.value?.let(::abs)
+    }
+
+    private fun parseStrictSignedAmountCell(raw: String): SignedAmount? {
+        val normalized = NotificationRules.normalize(raw)
+            .trim()
+            .replace("¥", "")
+            .replace("￥", "")
+        val match = amountCellRegex.matchEntire(normalized) ?: return null
+        return reasonableSignedAmount(match.groupValues[1])
     }
 
     private fun parseAmountFromLine(line: String): Double? {
+        return parseSignedAmountFromLine(line)?.value?.let(::abs)
+    }
+
+    private fun parseSignedAmountFromLine(line: String): SignedAmount? {
         val masked = line
             .let { absoluteDateTimeRegex.replace(it, " ") }
             .let { longNumberRegex.replace(it, " ") }
         return decimalAmountRegex.find(masked)?.groupValues?.getOrNull(1)
-            ?.let(::reasonableAmount)
+            ?.let(::reasonableSignedAmount)
     }
 
     private fun reasonableAmount(raw: String): Double? {
+        return reasonableSignedAmount(raw)?.value?.let(::abs)
+    }
+
+    private fun reasonableSignedAmount(raw: String): SignedAmount? {
         val cleaned = NotificationRules.normalize(raw)
             .replace(",", "")
             .replace(" ", "")
-            .removePrefix("+")
         if (cleaned.isBlank() || cleaned.count { it == '.' } > 1) return null
-        val integerPart = cleaned.substringBefore('.').removePrefix("-")
+        val hasExplicitSign = cleaned.startsWith("+") || cleaned.startsWith("-")
+        val integerPart = cleaned.substringBefore('.').removePrefix("+").removePrefix("-")
         if (integerPart.isEmpty() || integerPart.length > MAX_AMOUNT_INTEGER_DIGITS) return null
         val value = cleaned.toDoubleOrNull() ?: return null
         if (!value.isFinite()) return null
-        val abs = kotlin.math.abs(value)
-        return abs.takeIf { it > 0.0 && it <= MAX_REASONABLE_AMOUNT }
+        if (abs(value) <= 0.0 || abs(value) > MAX_REASONABLE_AMOUNT) return null
+        return SignedAmount(value, hasExplicitSign)
     }
 
     private fun parseTypeColumnValue(raw: String): String? = when (
@@ -947,5 +1281,26 @@ object CsvImporter {
     private fun truncate(value: String, max: Int): String =
         if (value.length <= max) value else value.take(max - 1).trimEnd() + "…"
 
-    private fun escapeCsv(value: String): String = "\"${value.replace("\"", "\"\"")}\""
+    private fun columnLabel(records: List<CsvRecord>, layout: TableLayout, index: Int?): String? {
+        if (index == null) return null
+        return layout.headerIndex
+            ?.let(records::getOrNull)
+            ?.cells
+            ?.getOrNull(index)
+            ?.takeIf(String::isNotBlank)
+            ?: "col${index + 1}"
+    }
+
+    private fun escapeCsv(value: String): String {
+        val probe = value.trimStart(' ', '\t', '\r', '\n')
+        val dangerous = value.startsWith('\t') ||
+            value.startsWith('\r') ||
+            value.startsWith('\n') ||
+            probe.startsWith('=') ||
+            probe.startsWith('+') ||
+            probe.startsWith('-') ||
+            probe.startsWith('@')
+        val guarded = if (dangerous) "'$value" else value
+        return "\"${guarded.replace("\"", "\"\"")}\""
+    }
 }

@@ -6,8 +6,11 @@ import com.eta.autoledger.widget.LedgerWidgetProvider
 import com.eta.autoledger.util.AppDateFormats
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.UUID
+import kotlin.math.abs
 
 /** 小部件汇总与近 7 日趋势，全部走区间聚合，不把全表读进内存。 */
 data class WidgetTotals(
@@ -218,22 +221,9 @@ object LedgerRepository {
      * 自动入账和无需预览的直连导入继续使用这条路径。
      */
     suspend fun addImported(context: Context, entries: List<LedgerEntry>): Int =
-        addImportedInternal(context, entries, exactPersistenceIdentity = false)
-
-    /**
-     * 导入预览已经完成模糊判重，用户确认后的写入必须使用完整行身份。
-     * 这样 KEEP 的同指纹独立交易不会丢失，同时库内/批内完全重复仍会被过滤。
-     */
-    internal suspend fun addImportedFromPlan(context: Context, entries: List<LedgerEntry>): Int =
-        addImportedInternal(context, entries, exactPersistenceIdentity = true)
-
-    private suspend fun addImportedInternal(
-        context: Context,
-        entries: List<LedgerEntry>,
-        exactPersistenceIdentity: Boolean,
-    ): Int = LedgerSyncGate.withWriteLock {
-        addImportedLocked(context, entries, exactPersistenceIdentity)
-    }
+        LedgerSyncGate.withWriteLock {
+            addImportedLocked(context, entries, exactPersistenceIdentity = false)
+        }
 
     /** 调用方必须已经持有 [LedgerSyncGate] 写锁。 */
     private suspend fun addImportedLocked(
@@ -259,7 +249,7 @@ object LedgerRepository {
         // 去重快照与插入必须同一串行区，否则两个自动入口可能同时通过 keys 过滤。
         val prepared = entries.map { it.preparedForPersistence() }
         val selected = if (exactPersistenceIdentity) {
-            val existing = dao.getAllOnceReal().map { it.preparedForPersistence() }
+            val existing = loadExactPersistenceCandidates(dao, prepared)
             ImportDedup.selectNewForPersistence(prepared, existing)
         } else {
             val keys = mutableSetOf<String>()
@@ -275,9 +265,12 @@ object LedgerRepository {
         // 只有完成文件内与库内去重后才生成稳定同步身份，避免随机 externalId 反向破坏按整行内容判重。
         val toInsert = selected.map { it.normalized() }
         val inserted = dao.insertAll(toInsert)
-        val insertedRows = inserted.mapNotNull { id ->
-            if (id <= 0L) null else dao.getById(id)
-        }.filter { !it.isTransfer && !it.isRecurring }
+        val insertedRows = inserted
+            .filter { it > 0L }
+            .chunked(IMPORT_QUERY_CHUNK_SIZE)
+            .flatMap { ids -> dao.getByIds(ids) }
+            .sortedBy { it.id }
+            .filter { !it.isTransfer && !it.isRecurring }
         // 同批内部先配对，避免第一条支出提前认领库里时间更近的旧收入。
         mergeTransferBatchLocked(context, dao, insertedRows)
         // 配对状态改变不影响新增计数，也不能把同批的第二条当成重复。
@@ -286,12 +279,37 @@ object LedgerRepository {
         return inserted.count { it != -1L }
     }
 
+    private suspend fun loadExactPersistenceCandidates(
+        dao: LedgerDao,
+        entries: List<LedgerEntry>,
+    ): List<LedgerEntry> {
+        val plan = planImportLookups(entries)
+        val candidates = LinkedHashMap<Long, LedgerEntry>()
+        plan.externalIdChunks.forEach { externalIds ->
+            dao.findActiveByExternalIds(externalIds).forEach { entry ->
+                candidates[entry.id] = entry.preparedForPersistence()
+            }
+        }
+        val withoutExternalId = entries.filter { it.externalId.isNullOrBlank() }
+        if (withoutExternalId.isNotEmpty()) {
+            val since = withoutExternalId.minOf { it.timeMillis }
+            val until = withoutExternalId.maxOf { it.timeMillis }
+            plan.amountCentsChunks.forEach { amountCents ->
+                dao.findActiveByTimeAndAmountCents(since, until, amountCents).forEach { entry ->
+                    candidates[entry.id] = entry.preparedForPersistence()
+                }
+            }
+        }
+        return candidates.values.toList()
+    }
+
     /** 导入预览确认后的唯一写入口。账单更新、插入和转账校验在同一事务内完成。 */
     internal suspend fun commitImportBatch(
         context: Context,
         updates: List<LedgerEntry>,
         inserts: List<LedgerEntry>,
         onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+        onCommitted: (added: Int) -> Unit = {},
     ): Int = LedgerSyncGate.withWriteLock {
         val database = LedgerDatabase.get(context)
         val dao = database.ledgerDao()
@@ -314,11 +332,14 @@ object LedgerRepository {
             dao.releaseInvalidTransferPairs()
             inserted
         }
-        if (total > 0) {
-            onProgress(total, total)
-            LedgerWidgetProvider.requestUpdate(context)
+        withContext(NonCancellable) {
+            onCommitted(added)
+            if (total > 0) {
+                runCatching { onProgress(total, total) }
+                runCatching { LedgerWidgetProvider.requestUpdate(context) }
+            }
+            added
         }
-        added
     }
 
     /**
@@ -503,18 +524,6 @@ object LedgerRepository {
         return snapshot
     }
 
-    /**
-     * 去重完成后调用：在同一事务里认领一对方向相反、金额相同、时间相近且有转账语义的账单。
-     *
-     * 原始 category 不覆盖，列表展示时才映射为“内部转账”。这样用户解除合并后，
-     * 两条记录会恢复原有分类与统计语义。
-     */
-    suspend fun detectAndMergeTransfer(context: Context, entry: LedgerEntry): String? {
-        return LedgerSyncGate.withWriteLock {
-            mergeTransferLocked(context, entry)
-        }
-    }
-
     private suspend fun mergeTransferLocked(context: Context, entry: LedgerEntry): String? {
         if (entry.id <= 0L || entry.isRecurring || entry.isTransfer || entry.transferPairId != null) return null
         val dao = dao(context)
@@ -553,14 +562,41 @@ object LedgerRepository {
         }
         localPairs.forEach { (first, local) ->
             val pairId = UUID.randomUUID().toString()
-            if (dao.claimTransferPairAtomically(pairId, first.id, local.id)) {
-                LedgerWidgetProvider.requestUpdate(context)
-            }
+            dao.claimTransferPair(pairId, first.id, local.id)
         }
-        rows.forEach { row ->
-            if (row.id in claimedIds) return@forEach
-            dao.getById(row.id)?.takeIf { !it.isTransfer && !it.isRecurring }?.let { remaining ->
-                mergeTransferLocked(context, remaining)
+        val remaining = rows.filter { row ->
+            row.id !in claimedIds &&
+                !row.isTransfer &&
+                !row.isRecurring &&
+                row.timeMillis > 0L &&
+                row.type in TRANSFER_TYPES
+        }
+        if (remaining.isEmpty()) return
+        val amountCents = remaining
+            .map { abs(FingerprintCodec.amountFen(it.amount)) }
+            .distinct()
+        val batchCandidates = amountCents
+            .chunked(IMPORT_QUERY_CHUNK_SIZE)
+            .flatMap { chunk ->
+                dao.transferPairCandidatesBatch(
+                    since = remaining.minOf { it.timeMillis } - TransferPairMatcher.WINDOW_MS,
+                    until = remaining.maxOf { it.timeMillis } + TransferPairMatcher.WINDOW_MS,
+                    amountCents = chunk,
+                )
+            }
+        val candidatesByAmount = batchCandidates.groupBy {
+            abs(FingerprintCodec.amountFen(it.amount))
+        }
+        val reservedCandidateIds = mutableSetOf<Long>()
+        remaining.forEach { entry ->
+            if (entry.id in reservedCandidateIds) return@forEach
+            val candidates = candidatesByAmount[abs(FingerprintCodec.amountFen(entry.amount))]
+                .orEmpty()
+                .filter { it.id !in reservedCandidateIds }
+            val matched = TransferPairMatcher.chooseCandidate(entry, candidates) ?: return@forEach
+            val pairId = UUID.randomUUID().toString()
+            if (dao.claimTransferPair(pairId, entry.id, matched.id) == 2) {
+                reservedCandidateIds += matched.id
             }
         }
     }

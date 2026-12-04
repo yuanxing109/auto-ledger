@@ -4,8 +4,14 @@ import com.eta.autoledger.util.AppDateFormats
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -85,7 +91,7 @@ class XlsxImporterTest {
             """.trimIndent(),
         )
 
-        val entries = XlsxImporter.parseBytes(xlsx)
+        val entries = XlsxImporter.parseBytes(xlsx).successEntries()
 
         assertEquals(3, entries.size)
         assertEquals(listOf(16.0, 9.0, 55.5), entries.map { it.amount })
@@ -111,19 +117,98 @@ class XlsxImporterTest {
             subCategory = "奶茶咖啡",
         )
 
-        val imported = XlsxImporter.parseBytes(XlsxExporter.build(listOf(entry))).single()
+        val imported = XlsxImporter.parseBytes(XlsxExporter.build(listOf(entry))).successEntries().single()
 
         assertEquals("餐饮", imported.category)
         assertEquals("奶茶咖啡", imported.subCategory)
         assertEquals(fullNote, imported.note)
 
         val noSubCategory = entry.copy(note = "无子分类", subCategory = null)
-        assertNull(XlsxImporter.parseBytes(XlsxExporter.build(listOf(noSubCategory))).single().subCategory)
+        assertNull(
+            XlsxImporter.parseBytes(XlsxExporter.build(listOf(noSubCategory)))
+                .successEntries()
+                .single()
+                .subCategory,
+        )
+    }
+
+    @Test
+    fun `workbookPr date1904 参数化日期基准并与1900相差1462天`() {
+        val serial = "46000.5"
+        val date1900 = XlsxImporter.parseBytes(buildNumericDateWorkbook(false, serial)).successEntries().single()
+        val date1904 = XlsxImporter.parseBytes(buildNumericDateWorkbook(true, serial)).successEntries().single()
+        val zone = ZoneId.systemDefault()
+        val local1900 = Instant.ofEpochMilli(date1900.timeMillis).atZone(zone).toLocalDate()
+        val local1904 = Instant.ofEpochMilli(date1904.timeMillis).atZone(zone).toLocalDate()
+
+        assertEquals(1462L, ChronoUnit.DAYS.between(local1900, local1904))
+    }
+
+    @Test
+    fun `空文件容器损坏和零交易返回不同结果且临时文件全部清理`() {
+        val tempDirectory = Files.createTempDirectory("xlsx-importer-test").toFile()
+        try {
+            val empty = XlsxImporter.parseBytesForTest(ByteArray(0), tempDirectory)
+            assertSame(XlsxImportResult.EmptyFile, empty)
+            assertTrue(tempDirectory.listFiles().isNullOrEmpty())
+
+            val corrupt = XlsxImporter.parseBytesForTest(
+                byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x00),
+                tempDirectory,
+            )
+            assertTrue(corrupt is XlsxImportResult.Corrupt)
+            assertEquals(
+                "文件损坏或不是有效的 Excel 文件",
+                XlsxImportCorruptException((corrupt as XlsxImportResult.Corrupt).cause).message,
+            )
+            assertTrue(tempDirectory.listFiles().isNullOrEmpty())
+
+            val zeroTransactions = XlsxImporter.parseBytesForTest(
+                buildWorkbook(sheetRows = "", date1904 = false),
+                tempDirectory,
+            )
+            assertTrue(zeroTransactions is XlsxImportResult.Success)
+            assertTrue((zeroTransactions as XlsxImportResult.Success).result.entries.isEmpty())
+            assertTrue(tempDirectory.listFiles().isNullOrEmpty())
+        } finally {
+            tempDirectory.deleteRecursively()
+        }
     }
 
     private fun buildInlineStringWorkbook(sheetRows: String): ByteArray {
+        return buildWorkbook(sheetRows, date1904 = false)
+    }
+
+    private fun buildNumericDateWorkbook(date1904: Boolean, serial: String): ByteArray {
+        val sheetRows = """
+            <row r="1">
+              <c r="A1" t="inlineStr"><is><t>时间</t></is></c>
+              <c r="B1" t="inlineStr"><is><t>金额</t></is></c>
+              <c r="C1" t="inlineStr"><is><t>类型</t></is></c>
+            </row>
+            <row r="2">
+              <c r="A2"><v>$serial</v></c>
+              <c r="B2"><v>32.00</v></c>
+              <c r="C2" t="inlineStr"><is><t>支出</t></is></c>
+            </row>
+        """.trimIndent()
+        return buildWorkbook(sheetRows, date1904)
+    }
+
+    private fun buildWorkbook(sheetRows: String, date1904: Boolean): ByteArray {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
+            zip.putNextEntry(ZipEntry("xl/workbook.xml"))
+            zip.write(
+                """<?xml version="1.0" encoding="UTF-8"?>
+                <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                  <workbookPr date1904="${if (date1904) "1" else "0"}"/>
+                  <sheets><sheet name="账单" sheetId="1" r:id="rId1"/></sheets>
+                </workbook>
+                """.trimIndent().toByteArray(Charsets.UTF_8),
+            )
+            zip.closeEntry()
             zip.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
             zip.write(
                 """<?xml version="1.0" encoding="UTF-8"?>
@@ -135,5 +220,10 @@ class XlsxImporterTest {
             zip.closeEntry()
         }
         return output.toByteArray()
+    }
+
+    private fun XlsxImportResult.successEntries(): List<LedgerEntry> {
+        assertTrue("预期解析成功，实际为 $this", this is XlsxImportResult.Success)
+        return (this as XlsxImportResult.Success).result.entries
     }
 }

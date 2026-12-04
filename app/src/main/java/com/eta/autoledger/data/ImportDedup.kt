@@ -55,7 +55,6 @@ object ImportDedup {
     ) {
         /** 文件里一共解析出多少条（含被跳过的）。 */
         val total: Int get() = skipped + fresh.size + suspects.size
-        val duplicateCount: Int get() = suspects.size
         val isEmpty: Boolean get() = total == 0
 
         /** 预览弹窗顶部那句话，措辞固定，便于用户一眼看出三个数各自含义。 */

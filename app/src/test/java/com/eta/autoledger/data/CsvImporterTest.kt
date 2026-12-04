@@ -7,6 +7,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.util.Locale
 
 /**
@@ -698,7 +701,13 @@ class CsvImporterTest {
             2026-11-29 12:00	10.00	支出	正常交易
         """.trimIndent()
 
-        assertTrue(CsvImporter.parse(tsvData).isEmpty())
+        val result = CsvImporter.parseDetailed(tsvData)
+
+        assertEquals(1, result.entries.size)
+        assertEquals(10.00, result.entries.single().amount, 0.01)
+        assertEquals("正常交易", result.entries.single().note)
+        assertEquals(RowIssueCode.UNCLOSED_QUOTE, result.issues.single().code)
+        assertEquals(2, result.issues.single().physicalRow)
     }
 
     @Test
@@ -916,5 +925,133 @@ class CsvImporterTest {
         assertEquals("美团 · 外卖", entries[0].note)
         assertEquals("wx:wx001", entries[0].externalId)
         assertTrue("微信来源不应被改成支付宝", entries[0].source.contains("微信"))
+    }
+
+    @Test
+    fun `日期时间分列合并并优先使用显式时区偏移`() {
+        val csv = """
+            交易日期,交易时间,金额,类型
+            2026-11-28,11:53:00+08:00,32.00,支出
+            2026-11-29,12:00:00,10.00,支出
+        """.trimIndent()
+
+        val result = CsvImporter.parseDetailed(csv)
+
+        assertEquals(2, result.entries.size)
+        assertEquals(
+            OffsetDateTime.parse("2026-11-28T11:53:00+08:00").toInstant().toEpochMilli(),
+            result.entries[0].timeMillis,
+        )
+        assertEquals("+08:00", result.usedTimezones[2])
+        assertEquals(ZoneId.systemDefault().id, result.usedTimezones[3])
+        assertEquals(
+            LocalDateTime.of(2026, 11, 29, 12, 0, 0)
+                .atZone(ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli(),
+            result.entries[1].timeMillis,
+        )
+    }
+
+    @Test
+    fun `金额列打分优先精确金额并排除优惠金额`() {
+        val csv = """
+            时间,优惠金额,金额,类型
+            2026-11-28 11:53,10.00,32.00,支出
+        """.trimIndent()
+
+        val entry = CsvImporter.parse(csv).single()
+
+        assertEquals(32.00, entry.amount, 0.01)
+    }
+
+    @Test
+    fun `解析跳过行会携带行级诊断`() {
+        val csv = """
+            时间,金额,类型,备注
+            2026-11-28 11:53,32.00,支出,正常
+            2026-11-28 12:00,,支出,缺金额
+            ,10.00,支出,缺时间
+        """.trimIndent()
+
+        val result = CsvImporter.parseDetailed(csv)
+
+        assertEquals(1, result.entries.size)
+        assertEquals(listOf(RowIssueCode.INVALID_AMOUNT, RowIssueCode.MISSING_TIME), result.issues.map { it.code })
+        assertEquals(listOf(3, 4), result.issues.map { it.physicalRow })
+    }
+
+    @Test
+    fun `金额符号与类型冲突产生诊断并保留有符号金额`() {
+        val csv = """
+            时间,金额,类型
+            2026-11-28 11:53,-32.00,收入
+            2026-11-29 12:00,-10.00,
+        """.trimIndent()
+
+        val result = CsvImporter.parseDetailed(csv)
+
+        assertEquals(1, result.entries.size)
+        assertEquals(-10.00, result.signedAmounts.getValue(3), 0.001)
+        assertEquals("expense", result.entries.single().type)
+        assertEquals(10.00, result.entries.single().amount, 0.01)
+        assertEquals(RowIssueCode.DIRECTION_CONFLICT, result.issues.single().code)
+        assertEquals(2, result.issues.single().physicalRow)
+        assertEquals(-32.00, result.signedAmounts.getValue(2), 0.001)
+    }
+
+    @Test
+    fun `CSV 导出公式前缀在加引号前转义`() {
+        val entry = LedgerEntry(
+            amount = 32.0,
+            type = "expense",
+            category = "@cmd",
+            time = "2026-11-28 11:53:00",
+            timeMillis = 1_700_000_000_000L,
+            note = " =SUM(1,1)",
+            source = "\tcmd",
+        )
+
+        val lines = CsvImporter.export(listOf(entry)).lineSequence().toList()
+
+        assertTrue(lines[1].startsWith("\"0\",\"expense\""))
+        assertTrue(lines[1].contains("\"' =SUM(1,1)\""))
+        assertTrue(lines[1].contains("\"'@cmd\""))
+        assertTrue(lines[1].contains("\"'\tcmd\""))
+    }
+
+    @Test
+    fun `CSV 行数超限抛出 ImportLimitExceeded`() {
+        val text = buildString {
+            repeat(ImportLimits.MAX_ROWS + 1) {
+                append("非交易说明行\n")
+            }
+        }
+
+        val error = try {
+            CsvImporter.parseDetailed(text)
+            null
+        } catch (caught: ImportLimitExceeded) {
+            caught
+        }
+
+        assertTrue(error != null)
+        assertEquals(ImportLimitKind.ROW_COUNT, error!!.kind)
+        assertEquals((ImportLimits.MAX_ROWS + 1).toLong(), error.actual)
+        assertEquals(ImportLimits.MAX_ROWS.toLong(), error.limit)
+    }
+
+    @Test
+    fun `分号分隔的 CSV 可以被嗅探`() {
+        val csv = """
+            时间;金额;类型;备注
+            2026-11-28 11:53;32.00;支出;星巴克
+        """.trimIndent()
+
+        val entry = CsvImporter.parse(csv).single()
+
+        assertEquals(32.00, entry.amount, 0.01)
+        assertEquals("expense", entry.type)
+        assertEquals("星巴克", entry.note)
     }
 }

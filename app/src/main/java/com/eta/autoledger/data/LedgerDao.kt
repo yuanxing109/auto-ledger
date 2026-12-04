@@ -357,6 +357,23 @@ interface LedgerDao {
     @Query("SELECT external_id, time_text, amount, type, timestamp FROM Bill WHERE is_deleted = 0")
     suspend fun importRows(): List<ImportRow>
 
+    @Query(
+        "SELECT * FROM Bill WHERE is_deleted = 0 AND is_recurring = 0 " +
+            "AND external_id IN (:externalIds)",
+    )
+    suspend fun findActiveByExternalIds(externalIds: List<String>): List<LedgerEntry>
+
+    @Query(
+        "SELECT * FROM Bill WHERE is_deleted = 0 AND is_recurring = 0 " +
+            "AND timestamp BETWEEN :since AND :until " +
+            "AND CAST(ROUND(amount * 100) AS INTEGER) IN (:amountCents)",
+    )
+    suspend fun findActiveByTimeAndAmountCents(
+        since: Long,
+        until: Long,
+        amountCents: List<Long>,
+    ): List<LedgerEntry>
+
     @Query(LedgerDaoSql.IMPORT_DEDUP_CANDIDATES)
     suspend fun importDedupCandidates(since: Long, until: Long): List<LedgerEntry>
 
@@ -376,6 +393,9 @@ interface LedgerDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(entries: List<LedgerEntry>): List<Long>
 
+    @Query("SELECT * FROM Bill WHERE id IN (:ids) AND is_deleted = 0 ORDER BY id ASC")
+    suspend fun getByIds(ids: List<Long>): List<LedgerEntry>
+
     @Update
     suspend fun update(entry: LedgerEntry)
 
@@ -390,6 +410,18 @@ interface LedgerDao {
         since: Long,
         until: Long,
         centerTime: Long,
+    ): List<LedgerEntry>
+
+    @Query(
+        "SELECT * FROM Bill WHERE is_recurring = 0 AND is_transfer = 0 AND is_deleted = 0 " +
+            "AND type IN ('expense', 'income') AND timestamp BETWEEN :since AND :until " +
+            "AND CAST(ROUND(amount * 100) AS INTEGER) IN (:amountCents) " +
+            "ORDER BY timestamp ASC, id ASC",
+    )
+    suspend fun transferPairCandidatesBatch(
+        since: Long,
+        until: Long,
+        amountCents: List<Long>,
     ): List<LedgerEntry>
 
     @Query("SELECT * FROM Bill WHERE id = :id AND is_deleted = 0")

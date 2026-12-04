@@ -176,6 +176,7 @@ internal fun ImportPage(viewModel: ImportViewModel = viewModel()) {
         ImportPreviewDialog(
             show = true,
             fileName = state.fileName,
+            formatNotice = state.formatNotice,
             plan = plan,
             busy = state.isRunning,
             reviewOpen = state.reviewOpen,

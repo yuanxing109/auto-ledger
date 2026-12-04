@@ -39,6 +39,7 @@ import com.eta.autoledger.ui.theme.OilTheme
 fun ImportPreviewDialog(
     show: Boolean,
     fileName: String,
+    formatNotice: String?,
     plan: ImportDedup.Plan,
     busy: Boolean,
     reviewOpen: Boolean,
@@ -73,6 +74,14 @@ fun ImportPreviewDialog(
         onDismissRequest = onDismiss,
     ) {
         Spacer(Modifier.height(12.dp))
+        if (!formatNotice.isNullOrBlank()) {
+            OilText(
+                text = formatNotice,
+                style = OilTheme.typography.label,
+                color = OilTheme.colors.accent,
+            )
+            Spacer(Modifier.height(10.dp))
+        }
         ImportMetrics(plan)
         if (plan.skipped > 0) {
             Spacer(Modifier.height(8.dp))

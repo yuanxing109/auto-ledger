@@ -32,12 +32,8 @@ object SystemAccess {
     /** 入库通知渠道（[com.eta.autoledger.service.BillNotifier]）。 */
     const val CHANNEL_AUTO = "auto_ledger_bill"
 
-    /** 截屏进度与结果渠道（[com.eta.autoledger.screenshot.ScreenshotCaptureService]）。 */
-    const val CHANNEL_SHOT_PROGRESS = "screenshot_progress"
+    /** 截屏结果渠道（[com.eta.autoledger.screenshot.ScreenshotCaptureService]）。 */
     const val CHANNEL_SHOT_RESULT = "screenshot_result"
-
-    /** 日报/周报/月报渠道（[com.eta.autoledger.reminder.ReminderReceiver]）。 */
-    const val CHANNEL_REMINDER = "ledger_reminder"
 
     /**
      * `Settings.EXTRA_APP_UID`（"android.provider.extra.APP_UID"）在部分 SDK 上不可直接引用，
@@ -69,7 +65,7 @@ object SystemAccess {
     fun notificationGranted(context: Context): Boolean =
         NotificationManagerCompat.from(context).areNotificationsEnabled()
 
-    /** 系统是否允许本应用把通知提升为实况提醒（超级岛 / 流体云 / 原子岛等）。 */
+    /** 系统是否允许本应用把通知提升为标准 Live Updates 实况提醒。 */
     fun promotedNotificationsGranted(context: Context): Boolean = IslandNotifier.canPostPromoted(context)
 
     /** 电池优化白名单：false 表示应用被省电策略约束。 */
@@ -150,8 +146,8 @@ object SystemAccess {
         )
 
     /**
-     * Android 16 的实况提醒授权页。ColorOS / OxygenOS / realme UI 会把这一项显示为
-     * 「流体云显示实时活动」。部分 ROM 没有独立页面时退回应用通知设置。
+     * Android 16 的实况提醒授权页。不同 ROM 可能使用不同入口名称，
+     * 没有独立页面时退回应用通知设置。
      */
     fun openPromotedNotificationSettings(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 36) {
@@ -249,12 +245,6 @@ object SystemAccess {
     fun ensureGrants(context: Context): Pair<Boolean, Boolean> {
         if (!canWriteSecureSettings(context)) return false to false
         return ensureNotificationListener(context) to ensureAccessibility(context)
-    }
-
-    /** 当前能力档位，设置页用它显示「标准 / 可自愈 / Root 增强」，而不是让用户自己猜。 */
-    fun capabilityLabel(context: Context): String = when {
-        canWriteSecureSettings(context) -> "标准 + 自愈（adb 已授权）"
-        else -> "标准（通知 + 短信）"
     }
 
     /** 「一键修复」需要的 adb 命令，可直接展示/复制给用户。 */

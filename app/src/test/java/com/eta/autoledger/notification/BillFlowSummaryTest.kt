@@ -5,7 +5,7 @@ import com.eta.autoledger.data.NotifyChannel
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class XiaomiHyperIslandNotifierTest {
+class BillFlowSummaryTest {
     @Test
     fun bankMessageBecomesCompactPaymentSummary() {
         val bill = NotifyBill(
@@ -17,12 +17,12 @@ class XiaomiHyperIslandNotifierTest {
             time = "2026-12-02 17:05",
             timeMillis = 1_764_675_900_000L,
             source = "银行通知",
-            externalId = "xiaomi-focus-summary",
+            externalId = "bank-summary",
             channel = NotifyChannel.BANK,
             confidence = 1f,
         )
 
-        val summary = XiaomiHyperIslandNotifier.summarizeBill(bill)
+        val summary = BillFlowSummary.summarizeBill(bill)
 
         assertEquals("待确认 ¥9.00", summary.title)
         assertEquals("支出", summary.direction)

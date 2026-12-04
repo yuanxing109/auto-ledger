@@ -1,6 +1,5 @@
 package com.eta.autoledger.settings
 
-import com.eta.autoledger.ui.components.OilText
 import android.Manifest
 import android.os.Build
 import com.eta.autoledger.ui.window.LocalSnackbar
@@ -20,7 +19,6 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.notification.IslandNotifier
-import com.eta.autoledger.notification.XiaomiHyperIslandNotifier
 import com.eta.autoledger.ui.components.OilStatusTone
 
 @Composable
@@ -45,7 +43,7 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
     val batteryOk = remember(beat) { SystemAccess.batteryUnrestricted(context) }
     val exactOk = remember(beat) { SystemAccess.exactAlarmAllowed(context) }
     val promotedOk = remember(beat) { SystemAccess.promotedNotificationsGranted(context) }
-    val needsPromotion = remember(beat) { IslandNotifier.requiresPromotedPermission() }
+    val liveUpdatesSupported = remember(beat) { IslandNotifier.supportsLiveUpdates() }
     val autoChannelOk = remember(beat) { SystemAccess.channelEnabled(context, SystemAccess.CHANNEL_AUTO) }
     val shotChannelOk = remember(beat) { SystemAccess.channelEnabled(context, SystemAccess.CHANNEL_SHOT_RESULT) }
     // 渠道是否存在：不存在时点进去会崩（系统渠道页拿不到 id），必须先建再跳
@@ -60,7 +58,7 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
         !notifOk,
         !batteryOk,
         !exactOk,
-        needsPromotion && !promotedOk,
+        prefs.liveAlertsEnabled && liveUpdatesSupported && !promotedOk,
     ).count { it }
 
     val smsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -220,35 +218,28 @@ internal fun SystemAccessPage(prefs: AppPrefs) {
                 summary = if (notifOk) "入库通知与撤销按钮可用" else "入库通知与撤销按钮不可用",
                 onClick = { SystemAccess.openAppNotificationSettings(context) },
             )
-            if (needsPromotion) {
+            if (liveUpdatesSupported) {
                 OilSettingsDivider()
                 OilStatusSettingsRow(
                     title = "实况提醒权限",
-                    status = if (promotedOk) "已允许" else "未允许",
-                    tone = if (promotedOk) OilStatusTone.Positive else OilStatusTone.Warning,
-                    summary = if (promotedOk) "可显示实时活动" else "系统不允许显示实时活动",
+                    status = when {
+                        !prefs.liveAlertsEnabled -> "未启用"
+                        promotedOk -> "已允许"
+                        else -> "未允许"
+                    },
+                    tone = when {
+                        !prefs.liveAlertsEnabled -> OilStatusTone.Neutral
+                        promotedOk -> OilStatusTone.Positive
+                        else -> OilStatusTone.Warning
+                    },
+                    summary = when {
+                        !prefs.liveAlertsEnabled -> "在「通知与提醒」页开启后使用"
+                        promotedOk -> "可显示实时活动"
+                        else -> "系统不允许显示实时活动"
+                    },
                     onClick = {
                         if (!SystemAccess.openPromotedNotificationSettings(context)) {
                             scope.launch { snackbar.showLong("当前系统没有可直达的实况提醒设置页") }
-                        }
-                    },
-                )
-            }
-            if (IslandNotifier.vendor() == IslandNotifier.Vendor.XIAOMI) {
-                OilSettingsDivider()
-                val focusReady = remember(beat) { XiaomiHyperIslandNotifier.hasFocusPermission(context) }
-                OilStatusSettingsRow(
-                    title = "小米超级岛原生模板",
-                    status = if (focusReady) "可用" else "未授权",
-                    tone = if (focusReady) OilStatusTone.Positive else OilStatusTone.Warning,
-                    summary = if (focusReady) {
-                        "账单会使用原生支付卡模板"
-                    } else {
-                        "暂时使用标准实况通知"
-                    },
-                    onClick = {
-                        if (!SystemAccess.openPromotedNotificationSettings(context)) {
-                            scope.launch { snackbar.showLong("当前系统没有可直达的超级岛设置页") }
                         }
                     },
                 )

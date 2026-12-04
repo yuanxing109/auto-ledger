@@ -99,9 +99,7 @@ object BillNotifier {
                 context,
                 builder,
                 notifyTitle,
-                notifyText,
                 "$kind $sign$amountText",
-                open,
                 prefs.liveAlertsEnabled,
             )
         }

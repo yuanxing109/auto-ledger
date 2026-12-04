@@ -24,7 +24,6 @@ dependencyResolutionManagement {
         google()
         maven("https://maven.aliyun.com/repository/central") {
             content {
-                includeGroup("io.github.d4viddf")
                 includeGroup("org.jetbrains.kotlin")
                 includeGroup("org.jetbrains.kotlinx")
             }

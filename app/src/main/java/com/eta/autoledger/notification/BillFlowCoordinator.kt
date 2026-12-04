@@ -128,12 +128,6 @@ object BillFlowCoordinator {
         cancel(notifyId)
     }
 
-    /** 「编辑」动作：清掉这一笔的流程卡，跳编辑页。 */
-    fun edit(context: Context, notifyId: Int) {
-        cancelAutoConfirm(notifyId)
-        context.getSystemService(NotificationManager::class.java)?.cancel(notifyId)
-    }
-
     private fun scheduleAutoConfirm(
         notifyId: Int,
         entryId: Long,
@@ -187,7 +181,7 @@ object BillFlowCoordinator {
         bill: NotifyBill,
         entryId: Long,
     ): Notification {
-        val summary = XiaomiHyperIslandNotifier.summarizeBill(bill)
+        val summary = BillFlowSummary.summarizeBill(bill)
         val title = summary.title
         val text = listOfNotNull(
             summary.direction,
@@ -197,13 +191,12 @@ object BillFlowCoordinator {
             summary.time,
         ).joinToString(" · ")
         val confirm = billFlowPending(context, notifyId, BillFlowReceiver.ACTION_CONFIRM, entryId)
-        val nativeIsland = XiaomiHyperIslandNotifier.pendingPayload(context, bill, confirm)
         val builder = Notification.Builder(context, BillNotifier.CHANNEL_AUTO)
             .setSmallIcon(R.drawable.ic_stat_ledger)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
-            // 点击正文进入编辑页，因此超级岛和普通通知都可以只保留一个确认动作。
+            // 点击正文进入编辑页，因此普通通知和 Live Update 只保留一个确认动作。
             .setContentIntent(editPending(context, notifyId, entryId))
             // Live Update 硬性条件：必须 ongoing（FLAG_ONGOING_EVENT），
             // 否则系统会直接剥夺实况提升资格。待确认阶段由用户或超时结束。
@@ -211,7 +204,6 @@ object BillFlowCoordinator {
             .setDeleteIntent(
                 billFlowPending(context, notifyId, BillFlowReceiver.ACTION_DISMISS, entryId),
             )
-        nativeIsland?.let { builder.addExtras(it.resources) }
         builder.addAction(
             Notification.Action.Builder(
                 null,
@@ -220,9 +212,7 @@ object BillFlowCoordinator {
             ).build(),
         )
         IslandNotifier.applyLiveUpdateCompat(context, builder, title, summary.compact)
-        val notification = builder.build()
-        nativeIsland?.let { notification.extras.putString("miui.focus.param", it.jsonParam) }
-        return notification
+        return builder.build()
     }
 
     private fun resultNotification(context: Context, notifyId: Int, entry: LedgerEntry): Notification {

@@ -74,7 +74,9 @@
 
         <activity
             android:name=".screenshot.ScreenshotRequestActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:exported="false"
+            android:excludeFromRecents="true"
             android:theme="@style/Theme.Transparent" />
 
         <service

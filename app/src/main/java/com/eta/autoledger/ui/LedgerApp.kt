@@ -22,7 +22,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import com.eta.autoledger.ui.rememberMotionDuration
 import com.eta.autoledger.ui.components.OilDialog
 import com.eta.autoledger.ui.components.OilDialogTransition
 import com.eta.autoledger.ui.components.OilButton
@@ -30,39 +29,24 @@ import com.eta.autoledger.ui.components.OilButtonVariant
 import com.eta.autoledger.ui.components.OilIconBadge
 import com.eta.autoledger.ui.components.OilScaffold
 import com.eta.autoledger.ui.components.OilBottomBar
-import com.eta.autoledger.ui.components.OilCard
 import com.eta.autoledger.ui.components.OilNavItem
 import com.eta.autoledger.ui.components.OilText
 import com.eta.autoledger.ui.components.OilTopBar
-import com.eta.autoledger.ui.theme.LedgerDimens
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.Composable
@@ -79,13 +63,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -97,6 +78,10 @@ import com.eta.autoledger.ui.screen.AddScreen
 import com.eta.autoledger.ui.screen.EntryEditorScreen
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.screenshot.VisionHelper
+import com.eta.autoledger.screenshot.ScreenshotConfirmationDialog
+import com.eta.autoledger.screenshot.ScreenshotDialogState
+import com.eta.autoledger.screenshot.ScreenshotEntryCommitter
+import com.eta.autoledger.screenshot.ScreenshotResultMode
 import com.eta.autoledger.settings.SettingsPage
 import com.eta.autoledger.settings.SettingsScreen
 import com.eta.autoledger.ui.screen.HomeScreen
@@ -112,6 +97,7 @@ import com.eta.autoledger.ui.window.LedgerSnackbar
 import com.eta.autoledger.ui.window.LedgerSnackbarHost
 import com.eta.autoledger.ui.window.LocalSnackbar
 import com.eta.autoledger.viewmodel.HomeViewModel
+import java.util.UUID
 
 private data class Tab(
     val label: String,
@@ -139,6 +125,7 @@ fun LedgerApp(
         }
         var showAiSheet by remember { mutableStateOf(false) }
         var showSearch by remember { mutableStateOf(false) }
+        var screenshotDialog by remember { mutableStateOf<ScreenshotDialogState?>(null) }
         var editingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
         var lastEditingEntry by remember { mutableStateOf<LedgerEntry?>(null) }
         var reportDetailTarget by remember { mutableStateOf<ReportDetailTarget?>(null) }
@@ -205,9 +192,21 @@ fun LedgerApp(
                         )
                     }
                 }
-                result.onSuccess { entry -> VisionHelper.postResult(context, entry, null) }
+                val mode = AppPrefs.get(context).screenshotResultMode
+                result.onSuccess { entries ->
+                    if (mode == ScreenshotResultMode.DIALOG) {
+                        screenshotDialog = ScreenshotDialogState(entries)
+                    } else {
+                        VisionHelper.postResult(context, entries, null)
+                    }
+                }
                     .onFailure { t ->
-                        VisionHelper.postResult(context, null, VisionHelper.userFacingError(t))
+                        val message = VisionHelper.userFacingError(t)
+                        if (mode == ScreenshotResultMode.DIALOG) {
+                            screenshotDialog = ScreenshotDialogState(emptyList(), message)
+                        } else {
+                            VisionHelper.postResult(context, null, message)
+                        }
                     }
             }
         }
@@ -435,6 +434,51 @@ fun LedgerApp(
                         onDismiss = { showAiSheet = false },
                         onCamera = { captureVision() },
                         onGallery = { pickImageVision() },
+                    )
+                    val currentScreenshotDialog = screenshotDialog
+                    ScreenshotConfirmationDialog(
+                        show = currentScreenshotDialog != null,
+                        entries = currentScreenshotDialog?.entries.orEmpty(),
+                        error = currentScreenshotDialog?.error,
+                        saving = currentScreenshotDialog?.saving == true,
+                        saveError = currentScreenshotDialog?.saveError,
+                        onDismiss = {
+                            if (currentScreenshotDialog?.saving != true) screenshotDialog = null
+                        },
+                        onConfirm = { entries ->
+                            val state = screenshotDialog
+                            if (state != null && !state.saving && entries.isNotEmpty()) {
+                                screenshotDialog = state.copy(saving = true, saveError = null)
+                                scope.launch {
+                                    val result = runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            ScreenshotEntryCommitter.commitAndNotify(
+                                                context,
+                                                entries,
+                                                UUID.randomUUID().toString(),
+                                                preserveProvidedCategory = true,
+                                            )
+                                        }
+                                    }
+                                    result.onSuccess { committed ->
+                                        if (committed) {
+                                            screenshotDialog = null
+                                            snackbar.show("已入账")
+                                        } else {
+                                            screenshotDialog = screenshotDialog?.copy(
+                                                saving = false,
+                                                saveError = "入账失败，请稍后重试",
+                                            )
+                                        }
+                                    }.onFailure { failure ->
+                                        screenshotDialog = screenshotDialog?.copy(
+                                            saving = false,
+                                            saveError = failure.message ?: failure.javaClass.simpleName,
+                                        )
+                                    }
+                                }
+                            }
+                        },
                     )
                 }
             }

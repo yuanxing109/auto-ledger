@@ -17,7 +17,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
@@ -31,7 +30,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -41,6 +39,7 @@ class ScreenshotCaptureService : Service() {
     private val taskLock = Any()
     private var captureInProgress = false
     private var latestStartId = 0
+    private var activeSessionToken: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -48,10 +47,19 @@ class ScreenshotCaptureService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val requestToken = intent?.getStringExtra(EXTRA_SESSION_TOKEN)
         // 总开关最先判：关掉「截屏记账」后，无论是磁贴、通知还是无障碍快捷方式
         // 触发，都在这里直接退出——不建前台通知、不抓图、不调 AI。
         // 原来只在磁贴里判 needsSetup，主链路完全不看这个开关，导致关了照样记账。
         if (!AppPrefs.get(this).screenshotEnabled) {
+            completeRejectedSession(requestToken, "截屏记账已关闭")
+            val closingProgress = progressNotification("截屏记账已关闭")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(PROGRESS_ID, closingProgress, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(PROGRESS_ID, closingProgress)
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
@@ -69,7 +77,11 @@ class ScreenshotCaptureService : Service() {
             startForeground(PROGRESS_ID, progress)
         }
         if (intent?.action == ACTION_CAPTURE_ROOT) {
-            if (!claimCapture(startId)) return START_NOT_STICKY
+            if (!claimCapture(startId)) {
+                completeRejectedSession(requestToken, "正在处理上一张截图")
+                return START_NOT_STICKY
+            }
+            activeSessionToken = requestToken
             scope.launch {
                 try {
                     // 磁贴点击后面板仍会播放收起动画；先进入前台服务再等待，既不会阻塞主线程，
@@ -92,11 +104,16 @@ class ScreenshotCaptureService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action != ACTION_CAPTURE) {
+            completeRejectedSession(requestToken, "无效的截图请求")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        if (!claimCapture(startId)) return START_NOT_STICKY
+        if (!claimCapture(startId)) {
+            completeRejectedSession(requestToken, "正在处理上一张截图")
+            return START_NOT_STICKY
+        }
+        activeSessionToken = requestToken
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
         val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
@@ -185,12 +202,7 @@ class ScreenshotCaptureService : Service() {
 
     private fun processBitmap(shot: Bitmap) {
         val prefs = AppPrefs.get(this)
-        val bytes = ByteArrayOutputStream().use { out ->
-            shot.compress(Bitmap.CompressFormat.PNG, 85, out)
-            out.toByteArray()
-        }
-        shot.recycle()
-        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val base64 = VisionHelper.encodeBitmapBase64(shot)
 
         if (prefs.aiBaseUrl.isBlank() || prefs.aiModel.isBlank()) {
             finishWithResult(emptyList(), "截屏成功，但还没有配置 AI 模型")
@@ -201,7 +213,7 @@ class ScreenshotCaptureService : Service() {
             VisionHelper.callVisionModel(
                 prefs = prefs,
                 base64 = base64,
-                mime = VisionHelper.MIME_PNG,
+                mime = VisionHelper.MIME_JPEG,
                 expenseCategories = CategoryStore.names(this@ScreenshotCaptureService, 0),
                 incomeCategories = CategoryStore.names(this@ScreenshotCaptureService, 1),
             )
@@ -213,6 +225,7 @@ class ScreenshotCaptureService : Service() {
     }
 
     private fun postRootFallback(message: String) {
+        if (deliverOutcome(emptyList(), message, notifyFallback = false)) return
         val manager = getSystemService(android.app.NotificationManager::class.java)
         manager.createNotificationChannel(
             android.app.NotificationChannel(
@@ -241,11 +254,11 @@ class ScreenshotCaptureService : Service() {
     }
 
     private fun finishWithError(message: String) {
-        notifyResult(emptyList(), message)
+        deliverOutcome(emptyList(), message)
     }
 
     private fun finishWithResult(entries: List<ParsedEntry>, error: String?) {
-        notifyResult(entries, error)
+        deliverOutcome(entries, error)
     }
 
     private fun claimCapture(startId: Int): Boolean = synchronized(taskLock) {
@@ -267,8 +280,31 @@ class ScreenshotCaptureService : Service() {
         stopSelfResult(stopId)
     }
 
-    private fun notifyResult(entries: List<ParsedEntry>, error: String?) {
-        VisionHelper.postResult(this, entries, error)
+    private fun completeRejectedSession(token: String?, message: String) {
+        if (token != null) {
+            ScreenshotSessionRegistry.complete(
+                token,
+                ScreenshotOutcome(entries = emptyList(), error = message),
+            )
+        }
+    }
+
+    private fun deliverOutcome(
+        entries: List<ParsedEntry>,
+        error: String?,
+        notifyFallback: Boolean = true,
+    ): Boolean {
+        val token = activeSessionToken
+        activeSessionToken = null
+        if (token != null && ScreenshotSessionRegistry.complete(
+                token,
+                ScreenshotOutcome(entries = entries, error = error),
+            )
+        ) {
+            return true
+        }
+        if (notifyFallback) VisionHelper.postResult(this, entries, error)
+        return false
     }
     private fun progressNotification(text: String) = NotificationCompat.Builder(this, CHANNEL_PROGRESS)
         .setSmallIcon(android.R.drawable.ic_menu_camera)
@@ -316,6 +352,7 @@ class ScreenshotCaptureService : Service() {
         const val ACTION_CAPTURE_ROOT = "com.eta.autoledger.CAPTURE_ROOT"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "result_data"
+        const val EXTRA_SESSION_TOKEN = "session_token"
         const val CHANNEL_PROGRESS = "screenshot_progress"
         const val CHANNEL_RESULT = "screenshot_result"
         const val PROGRESS_ID = 9001

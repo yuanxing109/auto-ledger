@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.eta.autoledger.screenshot.ScreenshotResultMode
 
 /** 旧版三个实况开关只要有一个关闭，升级后都保持关闭。 */
 internal fun migrateLiveAlertsEnabled(
@@ -81,6 +82,16 @@ class AppPrefs private constructor(context: Context) {
         get() = screenshotState
         set(value) { screenshotState = value; prefs.edit { putBoolean("screenshot_enabled", value) } }
 
+    private var screenshotResultModeState by mutableStateOf(
+        ScreenshotResultMode.fromStorage(prefs.getString("screenshot_result_mode", null)),
+    )
+    var screenshotResultMode: ScreenshotResultMode
+        get() = screenshotResultModeState
+        set(value) {
+            screenshotResultModeState = value
+            prefs.edit { putString("screenshot_result_mode", value.storageValue) }
+        }
+
     private var notifyAtState by mutableLongStateOf(prefs.getLong("last_notify_at", 0L))
     /** 通知通道最近一次成功入库的时间，0 表示从未采集到。 */
     var lastNotifyAt: Long
@@ -124,7 +135,7 @@ class AppPrefs private constructor(context: Context) {
         set(value) { singleMutedState = value; prefs.edit { putBoolean("single_muted", value) } }
 
     /**
-     * 超级岛 / 流体云 / 原子岛等系统实况提醒的唯一总开关。
+     * Android 16 Live Updates 系统实况提醒的唯一总开关。
      *
      * 旧版本把日报、单笔通知和 Android Live Updates 拆成了三个开关。首次升级时
      * 只要其中任意一个被关闭，就视为用户曾关闭实况提醒；之后统一写回旧键，

@@ -1,6 +1,7 @@
 package com.eta.autoledger.screenshot
 
 import android.app.NotificationChannel
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -9,7 +10,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
-import androidx.core.app.NotificationCompat
 import androidx.core.graphics.scale
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.MainActivity
@@ -21,6 +21,7 @@ import com.eta.autoledger.data.NoteOrigin
 import com.eta.autoledger.network.AiClient
 import com.eta.autoledger.network.AiPrompt
 import com.eta.autoledger.network.AiResponseFormatException
+import com.eta.autoledger.notification.IslandNotifier
 import com.eta.autoledger.util.AiDateTimeResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,7 +44,7 @@ data class ParsedEntry(
 object VisionHelper {
 
     /**
-     * 图片 MIME 必须由调用方传入：相册导入走 JPEG，截屏服务走 PNG，
+     * 图片 MIME 必须由调用方传入。相册与截屏服务现在都统一压成 JPEG，
      * 早先写死 "image/png" 会让 JPEG 的 base64 被当成 PNG 解析而报 400。
      */
     fun callVisionModel(
@@ -297,21 +298,26 @@ object VisionHelper {
         val decoded = context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, options)
         } ?: error("解码图片失败")
-        val width = decoded.width
-        val height = decoded.height
+        encodeBitmapBase64(decoded, maxDim = maxDim)
+    }
+
+    /** 视觉输入统一缩放并压成 JPEG，避免整屏 PNG 的 base64 超过服务端限制。 */
+    internal fun encodeBitmapBase64(bitmap: Bitmap, maxDim: Int = 1024): String {
+        val width = bitmap.width
+        val height = bitmap.height
         val scale = if (max(width, height) > maxDim) maxDim.toFloat() / max(width, height) else 1f
-        val scaled = decoded.scale(
+        val scaled = bitmap.scale(
             (width * scale).toInt().coerceAtLeast(1),
             (height * scale).toInt().coerceAtLeast(1),
             true,
         )
-        if (scaled != decoded) decoded.recycle()
+        if (scaled !== bitmap) bitmap.recycle()
         val bytes = ByteArrayOutputStream().use { out ->
             scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
             out.toByteArray()
         }
         scaled.recycle()
-        Base64.encodeToString(bytes, Base64.NO_WRAP)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
     /** 确保「识图记账」渠道存在；体检页跳转渠道设置前调用，避免系统页因渠道缺失崩溃。 */
@@ -332,45 +338,58 @@ object VisionHelper {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val builder = NotificationCompat.Builder(context, CHANNEL)
+        val builder = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_gallery)
             .setContentIntent(contentIntent)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(Notification.CATEGORY_REMINDER)
             .setContentTitle("识图记账")
+        val resultToken = entries.takeIf { it.isNotEmpty() }?.let { UUID.randomUUID().toString() }
+        val notificationId = resultToken?.let(::resultNotificationId) ?: ScreenshotCaptureService.RESULT_ID
 
         if (error != null) {
             builder.setContentText(error)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(error))
+                .setStyle(Notification.BigTextStyle().bigText(error))
+                .setAutoCancel(true)
         } else if (entries.isEmpty()) {
             builder.setContentTitle("未识别到交易")
                 .setContentText("图片中没有识别到明确发生的账单")
-                .setStyle(NotificationCompat.BigTextStyle().bigText("图片中没有识别到明确发生的账单"))
+                .setStyle(Notification.BigTextStyle().bigText("图片中没有识别到明确发生的账单"))
+                .setAutoCancel(true)
         } else if (entries.size == 1) {
             val entry = entries.single()
             val signed = signedAmount(entry)
             val categoryLabel = categoryLabel(entry.category, entry.subCategory)
-            builder.setContentTitle(notificationTitle(entries))
+            val title = notificationTitle(entries)
+            builder.setContentTitle(title)
                 .setContentText(listOf(categoryLabel, entry.time, entry.note).filter { it.isNotBlank() }.joinToString(" · "))
                 .setStyle(
-                    NotificationCompat.BigTextStyle().bigText(
+                    Notification.BigTextStyle().bigText(
                         "分类：$categoryLabel\n金额：$signed\n时间：${entry.time}\n备注：${entry.note}",
                     ),
                 )
-            addConfirmActions(context, builder, entries)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+            addConfirmActions(context, builder, entries, resultToken!!, notificationId)
+            IslandNotifier.applyLiveUpdateCompat(context, builder, title, signed)
         } else {
-            builder.setContentTitle(notificationTitle(entries))
+            val title = notificationTitle(entries)
+            builder.setContentTitle(title)
                 .setContentText(entries.joinToString(" · ") { signedAmount(it) })
                 .setStyle(
-                    NotificationCompat.BigTextStyle().bigText(
+                    Notification.BigTextStyle().bigText(
                         entries.joinToString("\n") { entry ->
                             "${categoryLabel(entry.category, entry.subCategory)} · ${entry.note} · ${signedAmount(entry)}"
                         },
                     ),
                 )
-            addConfirmActions(context, builder, entries)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+            addConfirmActions(context, builder, entries, resultToken!!, notificationId)
+            IslandNotifier.applyLiveUpdateCompat(context, builder, title, "${entries.size} 笔待确认")
         }
-        runCatching { manager.notify(ScreenshotCaptureService.RESULT_ID, builder.build()) }
+        runCatching { manager.notify(notificationId, builder.build()) }
     }
 
     /** 兼容单条调用点；新链路统一传列表。 */
@@ -379,37 +398,40 @@ object VisionHelper {
 
     private fun addConfirmActions(
         context: Context,
-        builder: NotificationCompat.Builder,
+        builder: Notification.Builder,
         entries: List<ParsedEntry>,
+        token: String,
+        notificationId: Int,
     ) {
-        val token = UUID.randomUUID().toString()
         val confirm = PendingIntent.getBroadcast(
             context,
-            3,
+            notificationId * 10 + 3,
             Intent(context, ConfirmEntryReceiver::class.java).apply {
                 action = ConfirmEntryReceiver.ACTION_CONFIRM
                 putExtra(ConfirmEntryReceiver.EXTRA_ENTRIES_JSON, encodeEntries(entries))
                 putExtra(ConfirmEntryReceiver.EXTRA_CONFIRM_TOKEN, token)
+                putExtra(ConfirmEntryReceiver.EXTRA_NOTIFY_ID, notificationId)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val cancel = PendingIntent.getBroadcast(
             context,
-            4,
+            notificationId * 10 + 4,
             Intent(context, ConfirmEntryReceiver::class.java).apply {
                 action = ConfirmEntryReceiver.ACTION_CANCEL
+                putExtra(ConfirmEntryReceiver.EXTRA_NOTIFY_ID, notificationId)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        builder.addAction(0, "确认入账", confirm)
-        builder.addAction(0, "忽略", cancel)
+        builder.addAction(Notification.Action.Builder(null, "确认入账", confirm).build())
+        builder.addAction(Notification.Action.Builder(null, "忽略", cancel).build())
     }
+
+    private fun resultNotificationId(token: String): Int =
+        20_000 + (token.hashCode() and 0x7fffffff) % 10_000
 
     /** 相册导入：readImageBase64 统一压成 JPEG。 */
     const val MIME_JPEG = "image/jpeg"
-
-    /** 截屏服务：Bitmap.CompressFormat.PNG。 */
-    const val MIME_PNG = "image/png"
 
     private const val CHANNEL = "screenshot_result"
 

@@ -86,7 +86,6 @@ import com.eta.autoledger.data.RuleSafety
 import com.eta.autoledger.data.RuleSeed
 import com.eta.autoledger.data.RuleType
 import com.eta.autoledger.data.MoneyPatterns
-import com.eta.autoledger.ui.LedgerTheme
 import com.eta.autoledger.ui.LocalDimens
 import com.eta.autoledger.ui.theme.LedgerDimens
 import com.eta.autoledger.ui.components.OilDialog

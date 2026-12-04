@@ -3,12 +3,10 @@ package com.eta.autoledger.ui.screen
 import android.util.Log
 import com.eta.autoledger.ui.OilIcons
 import com.eta.autoledger.ui.LocalDimens
-import com.eta.autoledger.util.AppDateFormats
 import com.eta.autoledger.ui.rememberMotionDuration
 import com.eta.autoledger.ui.components.OilDialog
 import com.eta.autoledger.ui.components.OilCard
 import com.eta.autoledger.ui.components.OilIconBadge
-import com.eta.autoledger.ui.components.OilButton
 import com.eta.autoledger.ui.components.OilText
 import com.eta.autoledger.ui.components.OilTabBar
 import com.eta.autoledger.ui.theme.OilPalette
@@ -71,7 +69,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -90,7 +87,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -105,8 +101,6 @@ import com.eta.autoledger.data.CategoryStore
 import com.eta.autoledger.data.ReportAggregate
 import com.eta.autoledger.AppPrefs
 import com.eta.autoledger.data.ReportRepository
-import com.eta.autoledger.data.LedgerRepository
-import com.eta.autoledger.data.LedgerEntry
 import com.eta.autoledger.data.SubCategoryShare
 import com.eta.autoledger.ui.share.ReportShareExporter
 import com.eta.autoledger.ui.window.LocalSnackbar

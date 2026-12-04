@@ -47,7 +47,6 @@ import androidx.compose.ui.draw.rotate
 internal val AccentBlue: Color get() = LedgerTheme.accent
 internal val TextPrimary: Color get() = LedgerTheme.text
 internal val TextSecondary: Color get() = LedgerTheme.textSecondary
-internal val CardBorder: Color get() = LedgerTheme.borderSoft
 
 @Composable
 internal fun OilSettingsPageColumn(content: @Composable () -> Unit) {

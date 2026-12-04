@@ -37,7 +37,7 @@ class ReminderReceiver : BroadcastReceiver() {
 
     private fun post(context: Context, title: String, summary: Summary) {
         val prefs = AppPrefs.get(context)
-        // 走统一出口：能在支持的机型上以超级岛/实况窗展示，否则自动降级普通高优通知
+        // 走统一出口：Android 16+ 尝试标准 Live Updates，否则显示普通高优通知
         IslandNotifier.deliver(
             context,
             IslandNotifier.Spec(
@@ -47,9 +47,9 @@ class ReminderReceiver : BroadcastReceiver() {
                 critical = summary.critical,
                 channelId = CHANNEL,
                 channelName = "记账提醒",
-                // 走 Android 16 实况窗时需常驻才能留在超级岛；否则普通一次性通知。
+                // 参与 Live Updates 时必须常驻；其他版本保持一次性通知。
                 ongoing = prefs.liveAlertsEnabled && IslandNotifier.supportsLiveUpdates(),
-                enableVendorIsland = prefs.liveAlertsEnabled,
+                enableLiveUpdates = prefs.liveAlertsEnabled,
             ),
         )
     }

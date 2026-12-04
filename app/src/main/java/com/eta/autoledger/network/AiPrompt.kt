@@ -4,7 +4,6 @@ package com.eta.autoledger.network
 internal object AiPrompt {
 
     private const val CORE_LEAD = "你是一个无情的 JSON 提取机器"
-    private const val CORE_CONTRACT_MARKER = "JSON 对象只能包含以下 6 个字段"
     private const val VISION_LEAD = "直接输出结果，绝对不要包含任何思考过程或解释。"
     private const val VISION_CONTRACT_MARKER = "顶层对象只能包含 transactions 数组"
 

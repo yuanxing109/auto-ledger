@@ -344,7 +344,7 @@ object RuleEngine {
             }
 
             val amount = extractAmount(regexBody) ?: return null
-            val category = pickCategory(keywordBody, direction)
+            val category = pickCategory(keywordBody)
             val confidence = when {
                 amountPatterns.isNotEmpty() && (expenseHits + incomeHits) > 0 -> 0.9f
                 else -> 0.75f
@@ -382,7 +382,7 @@ object RuleEngine {
         }
 
         /** 分类：按命中词数打分，最多者胜；同分取名字短的，保证结果稳定可测。 */
-        fun pickCategory(body: String, direction: String): String? {
+        fun pickCategory(body: String): String? {
             if (categories.isEmpty()) return null
             var best: String? = null
             var bestScore = 0

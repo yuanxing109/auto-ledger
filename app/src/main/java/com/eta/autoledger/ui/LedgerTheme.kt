@@ -57,9 +57,6 @@ object LedgerTheme {
     /** 装饰性卡片/容器外框：不受 3:1 约束，仅需肉眼可辨。 */
     val borderSoft: Color get() = colors.borderSoft
 
-    /** 兼容旧名：等同于 [borderSoft]（卡片场景）。 */
-    val cardBorder: Color get() = colors.borderSoft
-
     /** 列表分隔线 / 图表虚线网格。 */
     val divider: Color get() = colors.divider
 
@@ -118,6 +115,4 @@ object LedgerTheme {
     val chart5: Color get() = colors.chart5
     val chart6: Color get() = colors.chart6
 
-    /** 分类构成图的取色顺序，稳定不变（换顺序会让用户觉得"分类颜色跳了"）。 */
-    val chartSeries: List<Color> get() = colors.charts
 }

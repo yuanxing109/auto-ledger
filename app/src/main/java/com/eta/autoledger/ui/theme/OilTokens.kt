@@ -161,11 +161,8 @@ data class OilDimens(
         val md: Dp = 12.dp
         val lg: Dp = 16.dp
         val xl: Dp = 24.dp
-        val xxl: Dp = 32.dp
         val minTouch: Dp = 48.dp
-        val radiusSm: Dp = 8.dp
         val radiusMd: Dp = 12.dp
-        val radiusLg: Dp = 16.dp
         val radiusXl: Dp = 24.dp
         val radiusDialog: Dp = 32.dp
         val default: OilDimens = OilDimens()
@@ -229,13 +226,6 @@ data class OilTypography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 13.sp,
         lineHeight = 19.sp,
-        fontFeatureSettings = "tnum",
-    ),
-    val chartLabel: TextStyle = TextStyle(
-        fontFamily = SystemFont,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
         fontFeatureSettings = "tnum",
     ),
     val listAmount: TextStyle = TextStyle(

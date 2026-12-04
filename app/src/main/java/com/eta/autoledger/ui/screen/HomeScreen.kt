@@ -60,7 +60,6 @@ import java.util.Calendar
 import kotlinx.coroutines.CancellationException
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 
 @Immutable
 private data class HomeOverviewUi(

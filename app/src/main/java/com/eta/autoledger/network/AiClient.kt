@@ -93,12 +93,6 @@ object AiClient {
         null -> null
     }
 
-    internal fun parseJsonArray(raw: String): JSONArray? = when (val payload = parseJson(raw)) {
-        is AiJsonPayload.ObjectValue -> JSONArray().put(payload.value)
-        is AiJsonPayload.ArrayValue -> payload.value
-        null -> null
-    }
-
     /** 记录模型原始响应并抛出统一格式异常，避免把思考过程带到 UI。 */
     fun invalidResponse(rawText: String): Nothing {
         Log.e(AI_ERROR_TAG, rawText)

@@ -27,7 +27,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.eta.autoledger.ui.theme.OilDimens
 import com.eta.autoledger.ui.theme.OilTheme
 import com.eta.autoledger.ui.rememberMotionDuration
 

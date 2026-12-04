@@ -1,7 +1,6 @@
 package com.eta.autoledger.ui.components
 
 import com.eta.autoledger.ui.theme.OilTheme
-import com.eta.autoledger.ui.components.OilText
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border

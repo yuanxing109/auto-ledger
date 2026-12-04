@@ -92,7 +92,6 @@ class RecurringWorker(
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }
-        val dayEnd = (dayStart.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
         val today = dayStart
 
         val templates = runCatching { dao.recurringTemplates() }.getOrElse { return Result.success() }

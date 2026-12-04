@@ -150,9 +150,6 @@ object CategoryStore {
     val primaryCategories: List<String>
         get() = (expense + income + other).distinct()
 
-    /** 自动解析与 AI 使用的系统一级分类。 */
-    fun systemNames(type: Int): List<String> = defaults(type)
-
     /** 手动记账与分类管理使用的一级分类，系统项在前，自定义项在后。 */
     fun manualNames(context: Context, type: Int): List<String> {
         ensureSubCategoriesLoaded(context)
@@ -161,11 +158,6 @@ object CategoryStore {
 
     internal fun manualNames(type: Int): List<String> =
         (defaults(type) + activeCustomPrimaryCategories[type].orEmpty()).distinct()
-
-    fun customPrimaryNames(context: Context, type: Int): List<String> {
-        ensureSubCategoriesLoaded(context)
-        return activeCustomPrimaryCategories[type].orEmpty()
-    }
 
     fun isSystemPrimary(type: Int, category: String): Boolean = category in defaults(type)
 

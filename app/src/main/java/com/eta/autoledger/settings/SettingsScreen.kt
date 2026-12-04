@@ -3,29 +3,24 @@ package com.eta.autoledger.settings
 import com.eta.autoledger.ui.theme.OilTheme
 import com.eta.autoledger.ui.theme.oilPageSurface
 import com.eta.autoledger.ui.components.OilText
+import com.eta.autoledger.ui.components.OilChoiceChip
 import com.eta.autoledger.ui.components.OilIconButton
 import com.eta.autoledger.ui.components.OilScaffold
 import com.eta.autoledger.ui.components.OilButton
 import com.eta.autoledger.ui.components.OilButtonVariant
-import com.eta.autoledger.ui.components.OilProgressBar
 import com.eta.autoledger.ui.OilIcons
 import com.eta.autoledger.ui.OilIcon
-import androidx.core.content.edit
 import com.eta.autoledger.ui.LedgerTheme
 import com.eta.autoledger.ui.LocalDimens
 import com.eta.autoledger.ui.rememberMotionDuration
 import com.eta.autoledger.ui.window.LocalSnackbar
 import com.eta.autoledger.ui.theme.LedgerDimens
-import com.eta.autoledger.ui.components.ImportPreviewDialog
 import com.eta.autoledger.notification.IslandNotifier
 import android.Manifest
 import android.app.TimePickerDialog
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.Uri
 import java.io.File
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.eta.autoledger.ui.components.OilDialog
@@ -64,10 +59,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -86,30 +79,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import com.eta.autoledger.ui.components.OilDialog
-import com.eta.autoledger.ui.components.OilCard
 import com.eta.autoledger.AppPrefs
-import com.eta.autoledger.data.ImportDedup
-import com.eta.autoledger.data.CsvImporter
-import com.eta.autoledger.data.XlsxImporter
 import com.eta.autoledger.data.LedgerRepository
-import com.eta.autoledger.data.WebDavSyncManager
 import com.eta.autoledger.network.AiClient
 import com.eta.autoledger.reminder.ReminderScheduler
+import com.eta.autoledger.screenshot.ScreenshotResultMode
 import com.eta.autoledger.service.LedgerNotificationListener
 import com.eta.autoledger.ui.theme.ThemeMode
 import com.eta.autoledger.util.SystemAccess
@@ -576,8 +561,6 @@ private fun AboutPage() {
         }
         OilSettingsGroup {
             OilInfoRow(title = "开源许可", value = "Oil UI · Compose · Room · Vico")
-            OilSettingsDivider()
-            OilInfoRow(title = "小米超级岛适配", value = "HyperIsland ToolKit · Apache 2.0")
         }
         OilSettingsGroup {
             OilInfoRow("账目与预算", "仅保存在本机数据库")
@@ -715,6 +698,10 @@ private fun AutoPage(
                 checked = prefs.screenshotEnabled,
                 onCheckedChange = { prefs.screenshotEnabled = it },
             )
+            if (prefs.screenshotEnabled) {
+                OilSettingsDivider()
+                ScreenshotResultModeRow(prefs)
+            }
         }
         OilSettingsGroup {
             OilSettingsRow(title = "账单导入", summary = "手动导入微信、支付宝账单", onClick = onImport)
@@ -741,16 +728,13 @@ private fun NotificationsPage(prefs: AppPrefs, onDaily: () -> Unit, onSingle: ()
         permissionBeat++
     }
 
-    val standardLiveUpdates = IslandNotifier.supportsLiveUpdates()
-    val liveAlertSupported = IslandNotifier.supportsAnyLiveAlerts(standardSupported = standardLiveUpdates)
-    val needsPromotion = IslandNotifier.requiresPromotedPermission(standardSupported = standardLiveUpdates)
+    val liveAlertSupported = IslandNotifier.supportsLiveUpdates()
     val notificationsAllowed = remember(permissionBeat) { SystemAccess.notificationGranted(context) }
     val promotedGranted = remember(permissionBeat) { SystemAccess.promotedNotificationsGranted(context) }
-    val promotedAllowed = !needsPromotion || promotedGranted
+    val promotedAllowed = !liveAlertSupported || promotedGranted
     val liveAlertsEffective =
         prefs.liveAlertsEnabled && liveAlertSupported && notificationsAllowed && promotedAllowed
-    val featureTitle = IslandNotifier.featureTitle()
-    val vendorLabel = IslandNotifier.vendorLabel()
+    val featureTitle = "实况提醒"
 
     fun openSystemPermission() {
         val opened = if (notificationsAllowed) {
@@ -803,23 +787,23 @@ private fun NotificationsPage(prefs: AppPrefs, onDaily: () -> Unit, onSingle: ()
             OilSwitchSettingsRow(
                 title = featureTitle,
                 summary = when {
-                    !liveAlertSupported -> "$vendorLabel · 当前系统仅支持普通通知"
-                    !prefs.liveAlertsEnabled -> "$vendorLabel · 已关闭"
-                    !notificationsAllowed -> "⚠️ $vendorLabel · 等待通知授权"
-                    needsPromotion && !promotedAllowed -> "⚠️ $vendorLabel · 等待实况授权"
-                    else -> "$vendorLabel · 已开启"
+                    !liveAlertSupported -> "Android 15 及以下使用普通通知"
+                    !prefs.liveAlertsEnabled -> "Android 16 系统实况 · 已关闭"
+                    !notificationsAllowed -> "⚠️ Android 16 · 等待通知授权"
+                    !promotedAllowed -> "⚠️ Android 16 · 等待实况授权"
+                    else -> "Android 16 · 已开启"
                 },
-                checked = liveAlertsEffective,
+                checked = prefs.liveAlertsEnabled,
                 enabled = liveAlertSupported,
                 onCheckedChange = { enabled ->
                     prefs.liveAlertsEnabled = enabled
-                    if (enabled && (!notificationsAllowed || (needsPromotion && !promotedAllowed))) {
+                    if (enabled && (!notificationsAllowed || !promotedAllowed)) {
                         openSystemPermission()
                     }
                 },
             )
             if (prefs.liveAlertsEnabled && liveAlertSupported &&
-                (!notificationsAllowed || (needsPromotion && !promotedAllowed))
+                (!notificationsAllowed || !promotedAllowed)
             ) {
                 OilSettingsDivider()
                 OilSettingsRow(
@@ -848,7 +832,7 @@ private fun NotificationsPage(prefs: AppPrefs, onDaily: () -> Unit, onSingle: ()
                                 channelId = "ledger_island_test",
                                 channelName = "实况测试",
                                 ongoing = true,
-                                enableVendorIsland = true,
+                                enableLiveUpdates = true,
                             ),
                         )
                     },
@@ -890,7 +874,7 @@ private fun DailyReminderPage(prefs: AppPrefs) {
 @Composable
 private fun SingleNotifyPage(prefs: AppPrefs) {
     OilSettingsPageColumn {
-        OilHintText("以${IslandNotifier.featureTitle()}显示，由「通知与提醒」页统一控制。这里只设置普通通知行为。")
+        OilHintText("以实况提醒显示，由「通知与提醒」页统一控制。这里只设置普通通知行为。")
         OilSettingsGroup {
             OilSwitchSettingsRow(
                 title = "常驻消息通知",
@@ -1072,11 +1056,38 @@ private fun FeaturesPage(prefs: AppPrefs, onAi: () -> Unit) {
                 checked = prefs.screenshotEnabled,
                 onCheckedChange = { prefs.screenshotEnabled = it },
             )
+            if (prefs.screenshotEnabled) {
+                OilSettingsDivider()
+                ScreenshotResultModeRow(prefs)
+            }
             OilSettingsDivider()
             OilSettingsRow(title = "AI 模型与自动化", summary = "配置模型、Key 与 Prompt", onClick = onAi)
         }
         OilHintText("账目导入、导出、备份与清空统一放在「数据与备份」。")
     }
+}
+
+@Composable
+private fun ScreenshotResultModeRow(prefs: AppPrefs) {
+    val dialogMode = prefs.screenshotResultMode == ScreenshotResultMode.DIALOG
+    OilSettingsRow(
+        title = "识别结果展示",
+        summary = if (dialogMode) "识别后在弹窗内核对并编辑" else "识别后发送通知，支持 Live Update",
+        trailing = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OilChoiceChip(
+                    text = "通知",
+                    selected = !dialogMode,
+                    onClick = { prefs.screenshotResultMode = ScreenshotResultMode.NOTIFICATION },
+                )
+                OilChoiceChip(
+                    text = "弹窗",
+                    selected = dialogMode,
+                    onClick = { prefs.screenshotResultMode = ScreenshotResultMode.DIALOG },
+                )
+            }
+        },
+    )
 }
 
 @Composable

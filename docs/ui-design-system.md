@@ -112,9 +112,9 @@ Oil 组件只使用 Compose Foundation、Runtime、UI 和 Animation，不依赖�
 
 普通弹窗使用缩放淡入。底部动作面板、模板选择、分类映射和规则测试使用 `OilDialogTransition.SlideFromBottom`。复杂规则编辑器使用全屏三步流程与固定底部操作栏。
 
-### 小米超级岛
+### 实况提醒
 
-小米 HyperOS 设备在系统授予焦点通知权限时，账单待确认使用 `HyperIsland ToolKit` 的 BaseInfo Banner 模板，展示结构化金额、银行、时间与单一确认入口。其他厂商或权限不可用时继续使用 Android 16 标准 Live Update，系统能力检测和标准通知回退不得移除。
+Android 16 QPR1（API 36.1）及以上设备在获得实况提醒权限后，账单待确认与已记账状态使用系统 Live Updates 展示，通过 `setShortCriticalText` 与 `setRequestPromotedOngoing` 请求提升。其他版本、系统能力不可用或设置失败时保留普通通知。
 
 设置页分组不拆成多个独立卡片。组内行使用 60dp 最小高度，主标题为 `ink`，说明为 `inkMuted`，右侧只保留轻量箭头或状态值。
 

@@ -139,7 +139,7 @@ Base URL 规范：
 图片 MIME 由调用方传入：
 
 - 相册和拍照使用 JPEG。
-- 系统截屏使用 PNG。
+- 系统截屏缩放后同样使用 JPEG，避免整屏 PNG 的 base64 过大。
 
 ## 5. 响应清洗
 
@@ -207,7 +207,8 @@ MediaProjection 路径：
 
 快捷设置磁贴：
 
-- 已配置 AI 时启动无障碍截图服务。
+- 已配置 AI 时通过 `startActivityAndCollapse()` 收起控制中心并启动透明截图会话 Activity。
+- 通知模式由 Activity 启动前台服务后返回原页面；弹窗模式由 Activity 等待识别结果并显示确认框。
 - 未配置时打开 AI 设置页。
 - 启动后等待 700ms，避免控制中心收起动画进入截图。
 
@@ -223,7 +224,7 @@ MediaProjection 路径：
 6. 子分类必须通过当前分类树校验。
 7. 返回 `List<ParsedEntry>`，此时尚未写库。
 
-## 9. 结果通知与确认
+## 9. 结果展示与确认
 
 单笔标题：
 
@@ -239,16 +240,28 @@ MediaProjection 路径：
 - 显示“未识别到交易”。
 - 不提供确认操作。
 
-非空结果为每条交易提供“确认入账”和“忽略”。交易以 JSON 数组放入广播 Intent。
+结果展示由 `ScreenshotResultMode` 控制，默认通知。
 
-`ConfirmEntryReceiver` 确认后：
+通知模式：
+
+- 非空结果为每条交易提供“确认入账”和“忽略”。
+- Android 16 QPR1 且获得实况提醒权限时，结果通知可提升为 Live Update。
+- 交易以 JSON 数组放入广播 Intent。
+
+弹窗模式：
+
+- `ScreenshotConfirmationDialog` 支持修改收支、金额、一级分类、二级分类和备注。
+- 相册、拍照和截取自控制中心的路径共用同一个确认弹窗。
+- 用户确认后通过共享的 `ScreenshotEntryCommitter` 入库并显示撤销入口。
+
+`ConfirmEntryReceiver` 或弹窗确认后：
 
 1. 解码全部交易。
-2. 重新校正分类与子分类。
+2. 校正分类与子分类；弹窗路径保留用户明确选择。
 3. 构造 `LedgerEntry` 列表。
 4. 调用 `LedgerRepository.addAll()`。
 5. 只保留成功 rowId 用于撤销。
-6. 发出统一的“已入账”通知。
+6. 取消待确认通知并发出统一的“已入账”通知。
 
 ## 10. 错误处理
 

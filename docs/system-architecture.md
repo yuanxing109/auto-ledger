@@ -106,7 +106,12 @@ Back 键规则：
 
 ### 6.2 识图
 
-图片入口 -> 图片缩放/截屏 -> `VisionHelper.callVisionModel()` -> `AiClient` -> 多笔解析 -> `CategoryInference` -> `VisionHelper.postResult()` -> 用户确认 -> `ConfirmEntryReceiver` -> `LedgerRepository.addAll()`。
+图片入口 -> 图片缩放/截屏 -> `VisionHelper.callVisionModel()` -> `AiClient` -> 多笔解析 -> `CategoryInference` -> `ScreenshotResultMode` 分流：
+
+- 通知模式 -> `VisionHelper.postResult()` -> 普通通知或 Live Update -> `ConfirmEntryReceiver` -> `ScreenshotEntryCommitter`。
+- 弹窗模式 -> `ScreenshotConfirmationDialog` -> 用户编辑并确认 -> `ScreenshotEntryCommitter`。
+
+两种确认路径共用分类校验、去重 token 和 `LedgerRepository.addAll()`。控制中心磁贴通过 `startActivityAndCollapse()` 启动透明截图会话 Activity，确保控制中心收起后再抓屏。
 
 截图来源有三种：
 
@@ -144,9 +149,9 @@ Back 键规则：
 
 通知采集走纯原生的 `NotificationListenerService`，结果展示由 `BillFlowCoordinator`
 驱动的 Live Updates 状态机负责：待确认（分类/子类 + 确认、编辑动作）-> 已记账 ->
-主动撤下。Android 16 (API 36.0) 用 `colorized` 旧提升模型，API 36.1+ 走
-`setShortCriticalText` / `setRequestPromotedOngoing` 标准方法；不支持或异常时
-静默降级普通通知，记账主流程不受影响。核心记账不依赖 Root。
+主动撤下。Android 16 QPR1 (API 36.1) 及以上使用
+`setShortCriticalText` / `setRequestPromotedOngoing` 标准方法请求提升；其他版本、
+不支持或异常时显示普通通知，记账主流程不受影响。核心记账不依赖 Root。
 
 ## 10. 架构约束
 

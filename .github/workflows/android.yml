@@ -107,7 +107,11 @@ jobs:
           else
             VERSION_NAME="$DEFAULT_NAME"
           fi
-          VERSION_CODE="$((DEFAULT_CODE + GITHUB_RUN_NUMBER))"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
+            VERSION_CODE="$DEFAULT_CODE"
+          else
+            VERSION_CODE="$((DEFAULT_CODE + GITHUB_RUN_NUMBER))"
+          fi
 
           echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
@@ -230,8 +234,8 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: ${{ steps.release_meta.outputs.title }}
+          body_path: docs/release-notes-v1.4.0.md
           files: dist/*.apk
-          generate_release_notes: true
           make_latest: true
           fail_on_unmatched_files: true
 

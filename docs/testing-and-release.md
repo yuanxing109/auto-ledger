@@ -111,14 +111,14 @@ bash tools/check-ui-consistency.sh
 `app/build.gradle.kts` 当前默认值：
 
 ```kotlin
-val defaultVersionCode = 1307
-val defaultVersionName = "1.3.7"
+val defaultVersionCode = 1308
+val defaultVersionName = "1.4.0"
 ```
 
 CI 规则：
 
-- 普通 `main` 构建使用默认版本名。
-- `versionCode = defaultVersionCode + GITHUB_RUN_NUMBER`。
+- 普通 `main` 构建使用默认版本名，`versionCode = defaultVersionCode + GITHUB_RUN_NUMBER`。
+- `v*` Tag 构建使用 Tag 去掉前缀的版本名，`versionCode = defaultVersionCode`。
 - `v*` Tag 构建使用 Tag 去掉前缀后的版本名。
 - `AUTO_LEDGER_VERSION_CODE` 和 `AUTO_LEDGER_VERSION_NAME` 可覆盖 Gradle 默认值。
 
@@ -128,8 +128,8 @@ Release 由 `softprops/action-gh-release@v2` 创建或更新：
 
 - APK 直接作为 Release Asset。
 - 不使用 ZIP 包装。
-- 普通 `main` 构建的默认版本名为 `1.3.7`。
-- `v1.3.7` 的标题为 `AutoLedger v1.3.7`。
+- 普通 `main` 构建的默认版本名为 `1.4.0`。
+- `v1.4.0` 的标题为 `AutoLedger v1.4.0`。
 - Tag 构建使用真实 Tag。
 - Release Notes 自动生成。
 
@@ -174,5 +174,5 @@ R1 至 R3 违规必须修复。R4 至 R7 警告需要判断是否为本轮新增
 - `main` 是否真的收到 push。
 - Workflow 是否被并发取消。
 - 构建是否在测试或门禁步骤失败。
-- Release Tag 是否仍为 `v1.3.7`。
+- Release Tag 是否为 `v1.4.0`。
 - `contents: write` 权限是否被仓库策略覆盖。

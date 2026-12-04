@@ -104,9 +104,11 @@ object WebDavSyncManager {
         onStage: (Stage) -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
         val target = WebDavClient.target(prefs)
-            ?: return@withContext fail(prefs, "请先填写 WebDAV 地址、账号与应用密码", onStage)
+            ?: return@withContext fail(prefs, "请先填写 WebDAV 地址、账号与应用密码")
         var lastError: Throwable? = null
-        for (attempt in 0 until MAX_SYNC_ATTEMPTS) {
+        var attemptsLeft = MAX_SYNC_ATTEMPTS
+        while (attemptsLeft > 0) {
+            attemptsLeft--
             try {
                 onStage(Stage.CHECK_DIRECTORY)
                 WebDavClient.ensureDir(target)
@@ -181,7 +183,7 @@ object WebDavSyncManager {
                 break
             }
         }
-        fail(prefs, lastError?.message ?: "同步失败", onStage, lastError?.javaClass?.simpleName)
+        fail(prefs, lastError?.message ?: "同步失败", lastError?.javaClass?.simpleName)
     }
 
     /** 创建只增不覆盖的历史快照，不触碰多端同步文件。 */
@@ -191,7 +193,7 @@ object WebDavSyncManager {
         onStage: (Stage) -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
         val target = WebDavClient.target(prefs)
-            ?: return@withContext fail(prefs, "请先填写 WebDAV 地址、账号与应用密码", onStage)
+            ?: return@withContext fail(prefs, "请先填写 WebDAV 地址、账号与应用密码")
         try {
             onStage(Stage.CHECK_DIRECTORY)
             WebDavClient.ensureDir(target)
@@ -233,7 +235,7 @@ object WebDavSyncManager {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            fail(prefs, error.message ?: error.javaClass.simpleName, onStage, error.javaClass.simpleName)
+            fail(prefs, error.message ?: error.javaClass.simpleName, error.javaClass.simpleName)
         }
     }
 
@@ -256,9 +258,9 @@ object WebDavSyncManager {
         onStage: (Stage) -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
         val target = WebDavClient.target(prefs)
-            ?: return@withContext fail(prefs, "请先填写 WebDAV 地址、账号与应用密码", onStage)
+            ?: return@withContext fail(prefs, "请先填写 WebDAV 地址、账号与应用密码")
         if (parseBackupFile(name) == null) {
-            return@withContext fail(prefs, "备份文件名无效", onStage)
+            return@withContext fail(prefs, "备份文件名无效")
         }
         try {
             onStage(Stage.CHECK_DIRECTORY)
@@ -281,7 +283,7 @@ object WebDavSyncManager {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            fail(prefs, error.message ?: error.javaClass.simpleName, onStage, error.javaClass.simpleName)
+            fail(prefs, error.message ?: error.javaClass.simpleName, error.javaClass.simpleName)
         }
     }
 
@@ -528,7 +530,6 @@ object WebDavSyncManager {
     private fun fail(
         prefs: AppPrefs,
         message: String,
-        onStage: (Stage) -> Unit,
         cause: String? = null,
     ): Result {
         val detail = if (cause.isNullOrBlank()) message else "$message（$cause）"

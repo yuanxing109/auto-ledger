@@ -115,9 +115,6 @@ object WebDavClient {
         if (code !in 200..299) throw IOException("上传失败：HTTP $code")
     }
 
-    /** 上传到目录下的固定文件名。 */
-    fun upload(target: Target, name: String, bytes: ByteArray) = put(target, target.file(name), bytes)
-
     /** 下载同步文件并保留 ETag，供条件上传防止并发覆盖。 */
     fun downloadWithMetadata(target: Target, name: String): RemoteFile? {
         val url = target.file(name)

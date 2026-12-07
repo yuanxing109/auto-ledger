@@ -234,7 +234,7 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: ${{ steps.release_meta.outputs.title }}
-          body_path: docs/release-notes-v1.4.0.md
+          body_path: docs/release-notes-v1.4.1.md
           files: dist/*.apk
           make_latest: true
           fail_on_unmatched_files: true

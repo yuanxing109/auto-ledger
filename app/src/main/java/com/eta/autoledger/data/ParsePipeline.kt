@@ -101,12 +101,23 @@ object ParsePipeline {
             bigText = "",
             postTime = postTime,
         )
-        val hit = matchUserRule(RuleType.SMS, sender, text, dao)
-            ?: matchSystemRule(RuleType.SMS, sender, text, dao)
-        val bill = if (hit != null) {
+        val userHit = matchUserRule(RuleType.SMS, sender, text, dao)
+        val systemHit = if (userHit == null) {
+            matchSystemRule(RuleType.SMS, sender, text, dao)
+        } else {
+            null
+        }
+        val bill = if (userHit != null) {
             toBill(
-                hit, NotifyChannel.SMS, raw, text, expenseCats, incomeCats, otherCats, context,
+                userHit, NotifyChannel.SMS, raw, text, expenseCats, incomeCats, otherCats, context,
                 forcedByVocabulary = vocabulary == GlobalVocabularyDecision.FORCE,
+                refineBroadSystemCategory = false,
+            )
+        } else if (systemHit != null) {
+            toBill(
+                systemHit, NotifyChannel.SMS, raw, text, expenseCats, incomeCats, otherCats, context,
+                forcedByVocabulary = vocabulary == GlobalVocabularyDecision.FORCE,
+                refineBroadSystemCategory = true,
             )
         } else {
             NotificationRules.parseSms(
@@ -139,12 +150,20 @@ object ParsePipeline {
         allowPending: Boolean,
         forcedByVocabulary: Boolean,
     ): NotifyBill? {
-        val hit = matchUserRule(RuleType.NOTICE, raw.pkg, body, dao)
-            ?: matchSystemRule(RuleType.NOTICE, raw.pkg, body, dao)
-        if (hit != null) {
+        val userHit = matchUserRule(RuleType.NOTICE, raw.pkg, body, dao)
+        if (userHit != null) {
             return toBill(
-                hit, channel, raw, body, expenseCats, incomeCats, otherCats, context,
+                userHit, channel, raw, body, expenseCats, incomeCats, otherCats, context,
                 forcedByVocabulary = forcedByVocabulary,
+                refineBroadSystemCategory = false,
+            )
+        }
+        val systemHit = matchSystemRule(RuleType.NOTICE, raw.pkg, body, dao)
+        if (systemHit != null) {
+            return toBill(
+                systemHit, channel, raw, body, expenseCats, incomeCats, otherCats, context,
+                forcedByVocabulary = forcedByVocabulary,
+                refineBroadSystemCategory = true,
             )
         }
         return NotificationRules.parse(
@@ -292,6 +311,7 @@ object ParsePipeline {
         otherCats: List<String>,
         context: android.content.Context?,
         forcedByVocabulary: Boolean,
+        refineBroadSystemCategory: Boolean,
     ): NotifyBill? {
         if (hit.amount <= 0.0 || hit.amount > 1_000_000.0) return null
         // 冷启动时分类树可能尚未载入内存，先确保自定义子分类可用，
@@ -303,15 +323,29 @@ object ParsePipeline {
             else -> expenseCats
         }.ifEmpty { listOf(FALLBACK) }
         // 规则里写的分类可能已经被用户在设置页删掉了。规则命中代表金额与方向可信，
-        // 失效分类仍按既有契约回退“其他”；只有规则分类有效且与推断主分类一致时才带子分类。
+        // 失效分类仍按既有契约回退“其他”。系统规则的“消费”是宽泛兜底，遇到
+        // 商户/关键词能给出更具体主分类时应让推断结果收窄，用户规则仍保持最高优先级。
         val inferred = CategoryInference.infer(
             text = body,
             allowedCategories = cats,
             customSubCategoryOwners = dynamicSubCategoryOwners(cats, hit.type, context),
         )
-        val category = hit.category?.takeIf { cats.contains(it) }
+        val rawRuleCategory = hit.category
+        val ruleCategory = rawRuleCategory?.takeIf(cats::contains)
+        val inferredSpecificCategory = inferred.category.takeIf {
+            refineBroadSystemCategory &&
+                ruleCategory == GENERIC_EXPENSE_CATEGORY &&
+                inferred.source != MatchSource.FALLBACK &&
+                it != GENERIC_EXPENSE_CATEGORY &&
+                it in cats
+        }
+        val category = inferredSpecificCategory
+            ?: ruleCategory
+            ?: inferred.category.takeIf { rawRuleCategory == null && it in cats }
             ?: if (cats.contains(FALLBACK)) FALLBACK else cats.first()
-        val subCategory = inferred.subCategory.takeIf { inferred.category == category }
+        val subCategory = inferred.subCategory
+            .takeIf { inferred.category == category }
+            ?: CategoryStore.validSubCategory(category, CategoryStore.subCategories(category).firstOrNull())
         val defaultNote = noteOf(body)
         val renderedNote = hit.noteTemplate?.let { template ->
             RuleNoteTemplate.render(
@@ -380,4 +414,5 @@ object ParsePipeline {
         AppDateFormats.format(millis, AppDateFormats.dateTime)
 
     private const val FALLBACK = "其他"
+    private const val GENERIC_EXPENSE_CATEGORY = "消费"
 }

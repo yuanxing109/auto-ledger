@@ -55,6 +55,82 @@ class ParsePipelineTest {
     }
 
     @Test
+    fun 系统规则泛消费让位于精确商户分类() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = wechatRaw("微信支付 18.50元 瑞幸咖啡 支付成功"),
+            cats = fullCats(),
+            dao = FakeRuleDao(RuleSeed.systemRules()),
+        )
+
+        assertNotNull(bill)
+        assertEquals("餐饮", bill!!.category)
+        assertEquals("奶茶咖啡", bill.subCategory)
+        assertTrue("应命中数据库系统规则", bill.externalId.startsWith("rul"))
+    }
+
+    @Test
+    fun 银行系统规则泛消费让位于精确业务分类() = runBlocking {
+        val bill = ParsePipeline.parseSms(
+            sender = "95555",
+            body = "您尾号1234的卡消费人民币35.00元，商户为美团外卖",
+            postTime = 1_700_000_000_000,
+            cats = fullCats(),
+            dao = FakeRuleDao(RuleSeed.systemRules()),
+        )
+
+        assertNotNull(bill)
+        assertEquals("餐饮", bill!!.category)
+        assertEquals("外卖", bill.subCategory)
+    }
+
+    @Test
+    fun 支付宝系统规则泛消费让位于交通分类() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.eg.android.AlipayGphone",
+                body = "支付金额25.00元，滴滴出行，支付成功",
+            ),
+            cats = fullCats(),
+            dao = FakeRuleDao(RuleSeed.systemRules()),
+        )
+
+        assertNotNull(bill)
+        assertEquals("交通", bill!!.category)
+        assertEquals("打车租车", bill.subCategory)
+    }
+
+    @Test
+    fun 无法细分时消费主类仍绑定日常消费() = runBlocking {
+        val systemBill = ParsePipeline.parse(
+            raw = wechatRaw("微信支付 12.34元 支付成功"),
+            cats = fullCats(),
+            dao = FakeRuleDao(RuleSeed.systemRules()),
+        )
+        val builtInBill = ParsePipeline.parse(
+            raw = wechatRaw("微信支付 12.34元 支付成功"),
+            cats = fullCats(),
+            dao = null,
+        )
+
+        assertEquals("消费", systemBill?.category)
+        assertEquals("日常消费", systemBill?.subCategory)
+        assertEquals("消费", builtInBill?.category)
+        assertEquals("日常消费", builtInBill?.subCategory)
+    }
+
+    @Test
+    fun 用户规则显式消费主类不被系统细化覆盖() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = wechatRaw("微信支付 18.50元 瑞幸咖啡 支付成功"),
+            cats = fullCats(),
+            dao = FakeRuleDao(listOf(userRule("我的消费规则", "com.tencent.mm", category = "消费"))),
+        )
+
+        assertEquals("消费", bill?.category)
+        assertEquals("日常消费", bill?.subCategory)
+    }
+
+    @Test
     fun 动态规则的分类来自规则而不是内置词表() = runBlocking {
         // 内置词表里「支付成功」会落到「消费」，这条规则明确写的是「转账」
         val dao = FakeRuleDao(listOf(userRule("我的微信", "com.tencent.mm", category = "转账")))
@@ -640,6 +716,9 @@ class ParsePipelineTest {
         listOf("转账", "其他", "退款"),
         listOf("提现", "还款"),
     )
+
+    private fun fullCats(): Triple<List<String>, List<String>, List<String>> =
+        Triple(CategoryStore.expense, CategoryStore.income, CategoryStore.other)
 
     private fun ParsePipeline.parse(
         raw: NotifyRaw,

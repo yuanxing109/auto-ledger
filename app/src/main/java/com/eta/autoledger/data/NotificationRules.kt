@@ -531,12 +531,18 @@ object NotificationRules {
         )
         val category = inferred.category.takeIf(cats::contains)
             ?: if (cats.contains(FALLBACK_CATEGORY)) FALLBACK_CATEGORY else cats.first()
+        val subCategory = inferred.subCategory
+            .takeIf { inferred.category == category }
+            ?: CategoryStore.validSubCategory(
+                category,
+                CategoryStore.subCategories(category).firstOrNull(),
+            )
         val millis = raw.postTime.takeIf { it > 0 } ?: System.currentTimeMillis()
         return NotifyBill(
             amount = amount,
             type = direction.type,
             category = category,
-            subCategory = inferred.subCategory.takeIf { inferred.category == category },
+            subCategory = subCategory,
             note = noteOf(body),
             time = formatTime(millis),
             timeMillis = millis,

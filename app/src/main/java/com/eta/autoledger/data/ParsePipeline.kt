@@ -46,9 +46,14 @@ object ParsePipeline {
         forceKeywords: Set<String> = emptySet(),
         dao: RuleDao? = null,
     ): NotifyBill? {
-        val channel = NotificationRules.channelOf(raw.pkg) ?: return null
         val body = NotificationRules.normalize(NotificationRules.bodyForParsing(raw))
         if (body.isBlank()) return null
+        val o2oDecision = NotificationRules.o2oGuardDecision(raw)
+        if (o2oDecision != NotificationRules.O2OGuardDecision.ALLOW) {
+            Log.i(TAG, "忽略 O2O 通知 pkg=${raw.pkg} reason=$o2oDecision")
+            return null
+        }
+        val channel = NotificationRules.channelOf(raw.pkg) ?: return null
         val vocabulary = evaluateGlobalVocabulary(body, ignoreKeywords, forceKeywords)
         if (vocabulary == GlobalVocabularyDecision.BLOCK) return null
         val pendingOnly = NotificationRules.isPendingOrder(body) &&

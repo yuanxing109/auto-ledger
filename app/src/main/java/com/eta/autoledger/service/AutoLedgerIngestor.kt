@@ -45,6 +45,22 @@ class AutoLedgerIngestor(context: Context) {
         if (SeenStore.contains(context, seenKey)) return
 
         val prefs = AppPrefs.get(context)
+        if (sourceType == IngestSourceType.NOTIFICATION) {
+            val referenceTime = raw.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val since = referenceTime - NotificationRules.O2O_LIFECYCLE_WINDOW_MS
+            var lifecycleDuplicate = false
+            for (key in NotificationRules.o2oConsumptionLifecycleLookupKeys(raw)) {
+                if (SeenStore.containsSince(context, key, since)) {
+                    lifecycleDuplicate = true
+                    break
+                }
+            }
+            if (lifecycleDuplicate) {
+                markSeen(seenKey)
+                SeenStore.remember(context, seenKey)
+                return
+            }
+        }
         val bill = when (sourceType) {
             IngestSourceType.SMS -> ParsePipeline.parseSms(
                 sender = sender,
@@ -92,6 +108,11 @@ class AutoLedgerIngestor(context: Context) {
             0
         }
         if (added <= 0) return
+        if (sourceType == IngestSourceType.NOTIFICATION) {
+            NotificationRules.o2oPurchaseLifecycleKeys(raw, bill).forEach { key ->
+                SeenStore.remember(context, key, bill.timeMillis)
+            }
+        }
         // 解析过程在 AutoLedgerIngestor 中同步完成，无需引入虚假的“识别中”异步状态，
         // 以追求极致性能。issue 6 表格里的「识别中…」阶段因此不单独实现。
         // 用外部单号精确定位刚入库的行，供流程卡「编辑」跳转。

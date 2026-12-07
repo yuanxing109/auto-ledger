@@ -31,6 +31,10 @@ interface SeenKeyDao {
     @Query("SELECT EXISTS(SELECT 1 FROM seen_key WHERE `key` = :key)")
     suspend fun contains(key: String): Boolean
 
+    /** 只认 [since] 之后写入的键；供 24 小时 O2O 生命周期查询使用。 */
+    @Query("SELECT EXISTS(SELECT 1 FROM seen_key WHERE `key` = :key AND at >= :since)")
+    suspend fun containsSince(key: String, since: Long): Boolean
+
     /**
      * 清理过期键，返回删除行数。
      *
@@ -39,8 +43,11 @@ interface SeenKeyDao {
      * 用户改时区/改系统时间会让清理行为飘；由 Kotlin 侧算好绝对毫秒再传，行为可预测，
      * 也方便单测注入固定 `now`。
      */
-    @Query("DELETE FROM seen_key WHERE at < :before")
-    suspend fun deleteExpired(before: Long): Int
+    @Query("DELETE FROM seen_key WHERE at < :before AND `key` NOT LIKE :lifecyclePrefix || '%'")
+    suspend fun deleteExpired(before: Long, lifecyclePrefix: String): Int
+
+    @Query("DELETE FROM seen_key WHERE at < :before AND `key` LIKE :lifecyclePrefix || '%'")
+    suspend fun deleteExpiredO2OLifecycle(before: Long, lifecyclePrefix: String): Int
 
     @Query("SELECT COUNT(*) FROM seen_key")
     suspend fun count(): Int

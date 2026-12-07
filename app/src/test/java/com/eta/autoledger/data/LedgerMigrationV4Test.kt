@@ -2,6 +2,7 @@ package com.eta.autoledger.data
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -151,18 +152,53 @@ class LedgerMigrationV4Test {
     fun `seen_key 的清理语句能按 at 删除过期行`() {
         applyMigration()
         val now = 1_700_000_000_000L
+        val lifecycleKey = NotificationRules.O2O_LIFECYCLE_KEY_PREFIX + "amount|com.sankuai.meituan|10000"
         db.createStatement().use { st ->
             st.execute(
-                "INSERT INTO seen_key (`key`,`at`) VALUES ('fresh',$now),('stale',${now - 11 * 60 * 1000})",
+                "INSERT INTO seen_key (`key`,`at`) VALUES " +
+                    "('fresh',$now)," +
+                    "('stale',${now - 11 * 60 * 1000})," +
+                    "('$lifecycleKey',${now - 11 * 60 * 1000})",
             )
-            // 与 SeenKeyDao.deleteExpired 完全同一条 SQL
-            st.executeUpdate("DELETE FROM seen_key WHERE at < ${now - LedgerSchema.SEEN_KEY_TTL_MS}")
+            // 普通原文键仍按 10 分钟清理，但 O2O 生命周期键必须留给 24 小时规则。
+            st.executeUpdate(
+                "DELETE FROM seen_key WHERE at < ${now - LedgerSchema.SEEN_KEY_TTL_MS} " +
+                    "AND `key` NOT LIKE '${NotificationRules.O2O_LIFECYCLE_KEY_PREFIX}%'",
+            )
         }
-        assertEquals(1, countOf("seen_key"))
+        assertEquals(2, countOf("seen_key"))
+        db.createStatement().use { st ->
+            st.executeQuery("SELECT `key` FROM seen_key ORDER BY `key`").use { rs ->
+                val keys = buildList { while (rs.next()) add(rs.getString(1)) }
+                assertEquals(listOf("fresh", lifecycleKey).sorted(), keys)
+            }
+        }
+    }
+
+    @Test
+    fun `O2O 生命周期键按 24 小时清理`() {
+        applyMigration()
+        val now = 1_700_000_000_000L
+        val prefix = NotificationRules.O2O_LIFECYCLE_KEY_PREFIX
+        val boundaryKey = prefix + "amount|com.sankuai.meituan|10000"
+        val expiredKey = prefix + "amount|com.sankuai.meituan|20000"
+        val boundaryAt = now - NotificationRules.O2O_LIFECYCLE_WINDOW_MS
+        val expiredAt = boundaryAt - 1L
+        db.createStatement().use { st ->
+            st.execute(
+                "INSERT INTO seen_key (`key`,`at`) VALUES " +
+                    "('$boundaryKey',$boundaryAt),('$expiredKey',$expiredAt)",
+            )
+            st.executeUpdate(
+                "DELETE FROM seen_key WHERE at < $boundaryAt AND `key` LIKE '$prefix%'",
+            )
+        }
+
         db.createStatement().use { st ->
             st.executeQuery("SELECT `key` FROM seen_key").use { rs ->
                 assertTrue(rs.next())
-                assertEquals("fresh", rs.getString(1))
+                assertEquals(boundaryKey, rs.getString(1))
+                assertFalse(rs.next())
             }
         }
     }

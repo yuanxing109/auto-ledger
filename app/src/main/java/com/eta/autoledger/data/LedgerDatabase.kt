@@ -85,10 +85,19 @@ abstract class LedgerDatabase : RoomDatabase() {
          * 秒到分钟级，10 分钟已有 10 倍余量。窗口再放大会把「10 分钟后用户真的又刷了
          * 一笔同额同商户」也当成重复 —— 那是真实消费，必须能记上。
          *
+         * 普通原文键仍只保留 10 分钟；O2O 购买生命周期键保留 24 小时，
+         * 避免核销通知在进程重启后失去购买上下文。
          * 返回清理行数，方便心跳日志里观察写入侧是否真的在工作。
          */
-        suspend fun pruneSeenKeys(context: Context, now: Long = System.currentTimeMillis()): Int =
-            get(context).seenKeyDao().deleteExpired(now - LedgerSchema.SEEN_KEY_TTL_MS)
+        suspend fun pruneSeenKeys(context: Context, now: Long = System.currentTimeMillis()): Int {
+            val dao = get(context).seenKeyDao()
+            val lifecyclePrefix = NotificationRules.O2O_LIFECYCLE_KEY_PREFIX
+            return dao.deleteExpired(now - LedgerSchema.SEEN_KEY_TTL_MS, lifecyclePrefix) +
+                dao.deleteExpiredO2OLifecycle(
+                    now - NotificationRules.O2O_LIFECYCLE_WINDOW_MS,
+                    lifecyclePrefix,
+                )
+        }
 
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {

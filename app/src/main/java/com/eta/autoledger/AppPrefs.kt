@@ -16,6 +16,25 @@ internal fun migrateLiveAlertsEnabled(
     legacySingle: Boolean,
 ): Boolean = legacyLiveUpdates && legacyDaily && legacySingle
 
+/**
+ * 安全拦截词会随版本发布补进已有词库；用户可以继续添加自定义词，但不能删掉这些硬约束。
+ */
+internal val MANDATORY_IGNORE_KEYWORDS: Set<String> = linkedSetOf(
+    "核销",
+    "订单已消费",
+    "已成功消费",
+    "已使用",
+    "券码已使用",
+    "到店消费",
+    "待使用",
+    "团购购买成功",
+)
+
+internal fun mergeRequiredIgnoreKeywords(stored: Set<String>?): Set<String> = linkedSetOf<String>().apply {
+    addAll((stored ?: AppPrefs.DEFAULT_IGNORE_KEYWORDS).filter(String::isNotBlank))
+    addAll(MANDATORY_IGNORE_KEYWORDS)
+}
+
 class AppPrefs private constructor(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("auto_ledger", Context.MODE_PRIVATE)
 
@@ -280,18 +299,26 @@ class AppPrefs private constructor(context: Context) {
 
     // ── 解析拦截词库 ────────────────────────────────────────────
     // 用户自定义 + 默认预设合并后使用；存 SharedPreferences 的 StringSet。
-    // 注意：默认值只作为「初始填充」，用户删掉某个词后不会再被自动加回来。
+    // MANDATORY_IGNORE_KEYWORDS 每次启动都会补齐，确保旧安装升级后立即获得安全词。
+
+    private fun loadIgnoreKeywords(): Set<String> {
+        val stored = prefs.getStringSet(KEY_IGNORE_KEYWORDS, null)?.toSet()
+        val merged = mergeRequiredIgnoreKeywords(stored)
+        if (stored != merged) prefs.edit { putStringSet(KEY_IGNORE_KEYWORDS, merged) }
+        return merged
+    }
 
     private var ignoreKeywordsState by mutableStateOf(
-        prefs.getStringSet(KEY_IGNORE_KEYWORDS, null)?.toSet() ?: DEFAULT_IGNORE_KEYWORDS,
+        loadIgnoreKeywords(),
     )
 
     /** 命中即丢弃，不生成账单。 */
     var ignoreKeywords: Set<String>
         get() = ignoreKeywordsState
         set(value) {
-            ignoreKeywordsState = value
-            prefs.edit { putStringSet(KEY_IGNORE_KEYWORDS, value) }
+            val merged = mergeRequiredIgnoreKeywords(value)
+            ignoreKeywordsState = merged
+            prefs.edit { putStringSet(KEY_IGNORE_KEYWORDS, merged) }
         }
 
     private var forceKeywordsState by mutableStateOf(
@@ -332,6 +359,8 @@ class AppPrefs private constructor(context: Context) {
         val DEFAULT_IGNORE_KEYWORDS: Set<String> = linkedSetOf(
             "下单", "待付款", "先用后付", "确认收货后", "下月",
             "白条", "花呗", "未支付", "订单未消费",
+            "核销", "订单已消费", "已成功消费", "已使用", "券码已使用",
+            "到店消费", "待使用", "团购购买成功",
         )
 
         /** 默认强制认账词：出现即说明钱已经动了。 */

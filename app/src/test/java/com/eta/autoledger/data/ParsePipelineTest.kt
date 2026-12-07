@@ -198,6 +198,172 @@ class ParsePipelineTest {
         assertEquals(1f, bill.confidence, 0.0001f)
     }
 
+    // ── O2O 平台生命周期 ────────────────────────────────────────────
+
+    @Test
+    fun O2O订单已消费状态不入账也不进入Pending() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.sankuai.meituan",
+                body = "订单已消费 您的订单【通用网费】100网费·新会员专享已成功消费。",
+            ),
+            cats = cats(),
+            forceKeywords = setOf("已扣款", "已支付", "支付成功"),
+            dao = FakeRuleDao(emptyList()),
+        )
+
+        assertNull(bill)
+        assertEquals("O2O 状态通知不能进入内存 Pending", 0, PendingMap.size())
+    }
+
+    @Test
+    fun 团购购买成功仅凭已扣款仍被O2O门禁拦截() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.sankuai.meituan",
+                body = "团购购买成功，已扣款100元。",
+            ),
+            cats = cats(),
+            ignoreKeywords = setOf("团购购买成功"),
+            forceKeywords = setOf("已扣款"),
+            dao = null,
+        )
+
+        assertNull("已扣款只是平台自述，缺少明确支付渠道时仍必须丢弃", bill)
+    }
+
+    @Test
+    fun 团购购买成功混有待使用状态时仍整体丢弃() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.sankuai.meituan",
+                body = "团购购买成功，待使用，微信支付，已扣款100元。",
+            ),
+            cats = cats(),
+            forceKeywords = setOf("已扣款"),
+            dao = null,
+        )
+
+        assertNull("购买成功里夹带待使用仍属于订单状态通知", bill)
+    }
+
+    @Test
+    fun 营销渠道文案不能伪造O2O支付证据() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.sankuai.meituan",
+                body = "团购购买成功，支持微信支付，已扣款100元。",
+            ),
+            cats = cats(),
+            forceKeywords = setOf("已扣款"),
+            dao = null,
+        )
+
+        assertNull("“支持微信支付”不是已完成支付证据", bill)
+    }
+
+    @Test
+    fun 支付宝包内的微信支付扣款通知正常记账() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.eg.android.AlipayGphone",
+                body = "微信支付：已扣款 100元",
+            ),
+            cats = cats(),
+            dao = null,
+        )
+
+        assertNotNull(bill)
+        assertEquals(100.00, bill!!.amount, 0.001)
+        assertEquals("expense", bill.type)
+    }
+
+    @Test
+    fun 微信包内向美团付款凭证正常保留两位小数() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.tencent.mm",
+                body = "微信支付凭证：向美团支付22.25元",
+            ),
+            cats = cats(),
+            dao = null,
+        )
+
+        assertNotNull(bill)
+        assertEquals(22.25, bill!!.amount, 0.001)
+        assertEquals("expense", bill.type)
+    }
+
+    @Test
+    fun O2O状态通知命中用户动态规则时仍在规则前丢弃() = runBlocking {
+        val dao = FakeRuleDao(listOf(userRule("美团状态规则", "com.sankuai.meituan")))
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.sankuai.meituan",
+                body = "微信支付 100元 订单已消费",
+            ),
+            cats = cats(),
+            forceKeywords = setOf("已扣款"),
+            dao = dao,
+        )
+
+        assertNull("O2O 门禁必须先于用户规则", bill)
+    }
+
+    @Test
+    fun O2O整数金额且无明确渠道时直接丢弃() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.sankuai.meituan",
+                body = "订单支付成功 100元",
+            ),
+            cats = cats(),
+            dao = null,
+        )
+
+        assertNull(bill)
+    }
+
+    @Test
+    fun O2O整数金额带明确渠道时仍可正常解析() = runBlocking {
+        val bill = ParsePipeline.parse(
+            raw = notificationRaw(
+                pkg = "com.sankuai.meituan",
+                body = "订单支付成功 100元 微信支付",
+            ),
+            cats = cats(),
+            dao = null,
+        )
+
+        assertNotNull(bill)
+        assertEquals(100.00, bill!!.amount, 0.001)
+    }
+
+    @Test
+    fun 同平台购买与核销可生成本地生命周期匹配键() = runBlocking {
+        val purchaseRaw = notificationRaw(
+            pkg = "com.sankuai.meituan",
+            body = "团购购买成功【通用网费】微信支付已扣款100元",
+        )
+        val purchase = ParsePipeline.parse(
+            raw = purchaseRaw,
+            cats = cats(),
+            forceKeywords = setOf("已扣款"),
+            dao = null,
+        )
+        assertNotNull(purchase)
+
+        val purchaseKeys = NotificationRules.o2oPurchaseLifecycleKeys(purchaseRaw, purchase!!)
+        val lookupKeys = NotificationRules.o2oConsumptionLifecycleLookupKeys(
+            notificationRaw(
+                pkg = "com.sankuai.meituan",
+                body = "订单已消费【通用网费】100网费·新会员专享已成功消费",
+            ),
+        )
+
+        assertTrue("同平台同金额或同商户必须至少命中一个生命周期键", lookupKeys.any(purchaseKeys::contains))
+    }
+
     // ── 自动记账开关 ──────────────────────────────────────────────────
 
     @Test
@@ -518,6 +684,14 @@ class ParsePipelineTest {
     private fun wechatRaw(body: String) = NotifyRaw(
         pkg = "com.tencent.mm",
         title = "微信支付",
+        text = body,
+        bigText = "",
+        postTime = 1_700_000_000_000,
+    )
+
+    private fun notificationRaw(pkg: String, body: String) = NotifyRaw(
+        pkg = pkg,
+        title = "",
         text = body,
         bigText = "",
         postTime = 1_700_000_000_000,

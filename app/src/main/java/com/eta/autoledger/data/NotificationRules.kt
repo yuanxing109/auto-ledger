@@ -1,6 +1,7 @@
 package com.eta.autoledger.data
 
 import java.text.Normalizer
+import java.util.Locale
 import com.eta.autoledger.util.AppDateFormats
 
 /** 通知来源渠道，决定用哪个开关过滤。 */
@@ -106,11 +107,21 @@ object NotificationRules {
         "com.miui.smsextra",
     )
 
+    /**
+     * 超级平台的订单状态只说明券码或订单生命周期变化，不等于资金已经流出。
+     * 这些包名的通知必须先过 [o2oGuardDecision]，不能直接进入用户规则或内置金额解析。
+     */
+    private val O2O_PKGS = setOf(
+        "com.sankuai.meituan",
+        "com.sankuai.meituan.takeoutnew",
+        "com.dianping.v1",
+        "com.ss.android.ugc.aweme",
+        "com.ss.android.ugc.aweme.lite",
+    )
+
     /** 其他会发支付结果通知的 App：电商、外卖、出行、短视频。 */
     private val OTHER_PKGS = setOf(
-        "com.sankuai.meituan",
         "com.sdu.didi.psnger",
-        "com.ss.android.ugc.aweme",
         "com.smile.gifmaker",
         "com.jingdong.app.mall",
         "com.xunmeng.pinduoduo",
@@ -118,7 +129,40 @@ object NotificationRules {
         "com.taobao.idlefish",
         "ctrip.android.view",
         "com.MobileTicket",
+    ) + O2O_PKGS
+
+    private val O2O_LIFECYCLE_STATUS_WORDS = listOf(
+        "团购购买成功", "订单已消费", "已成功消费", "已消费",
+        "核销成功", "已核销", "核销", "券码已使用", "已使用",
+        "到店消费", "待使用", "待消费", "未消费",
     )
+
+    /** 仅这些状态代表“如何使用”，用于识别已入账购买之后的核销生命周期。 */
+    private val O2O_CONSUMPTION_STATUS_WORDS = listOf(
+        "订单已消费", "已成功消费", "已消费", "核销成功", "已核销",
+        "核销", "券码已使用", "已使用", "到店消费",
+    )
+
+    /** 只有明确支付渠道才能通过整数金额的降级判定。 */
+    private val O2O_EXPLICIT_CHANNEL_WORDS = listOf(
+        "微信支付", "支付宝", "银行卡扣款", "余额支付",
+    )
+
+    /** 渠道名还必须配合完成态，避免“支持微信支付 100元”这类营销文案放行。 */
+    private val O2O_PAYMENT_ACTION_WORDS = listOf(
+        "已扣款", "扣款成功", "扣费成功", "支付成功", "付款成功",
+        "已支付", "已付款", "交易成功",
+    )
+
+    /** 渠道词若被营销语境包住，不能作为真实资金已经流出的证据。 */
+    private val O2O_NON_PAYMENT_CHANNEL_PATTERNS = listOf(
+        Regex("""(?:支持|可用|开通|绑定|推荐|仅限)[^。；\n]{0,8}(?:微信支付|支付宝|余额支付)"""),
+        Regex("""(?:微信支付|支付宝|余额支付)[^。；\n]{0,8}(?:立减|优惠|红包|抵扣|满减|可用)"""),
+    )
+
+    private const val O2O_LIFECYCLE_PURCHASE_WORD = "团购购买成功"
+    internal const val O2O_LIFECYCLE_WINDOW_MS = 24 * 60 * 60 * 1000L
+    internal const val O2O_LIFECYCLE_KEY_PREFIX = "o2o-purchase:v1|"
 
     /** 营销、提醒、验证码等噪声，命中直接丢弃。 */
     private val BLOCK_WORDS = listOf(
@@ -187,6 +231,7 @@ object NotificationRules {
 
     /** 【】内的商户 / 标题名。正常 2~16 字；超过 24 字基本是营销长文，不能当商户名。 */
     private val MERCHANT_BRACKET = Regex("""【([^】]{1,64})】""")
+    private val O2O_MERCHANT_LABEL = Regex("""(?:商户|商家|门店)[：:]\s*([^，。,\n]{2,32})""")
 
     private val REFUND_WORDS = listOf("退款", "退回", "退货退款", "已退")
     private val REPAY_WORDS = listOf("信用卡还款", "还款成功", "已还款", "自动还款")
@@ -547,6 +592,109 @@ object NotificationRules {
             return financeBody
         }
         return FINANCE_SENDER.matches(s) || financeBody
+    }
+
+    internal enum class O2OGuardDecision {
+        ALLOW,
+        DROP_LIFECYCLE_STATE,
+        DROP_INTEGER_AMOUNT,
+    }
+
+    /**
+     * O2O 平台通知的资金证据门禁。
+     *
+     * 状态词先于所有用户词库和规则判断：平台说“已消费/已核销”只代表订单生命周期，
+     * 不代表银行卡、微信或支付宝真的扣了一笔。整数金额同样缺少精度与渠道证据，
+     * 不能静默入库。
+     */
+    internal fun o2oGuardDecision(
+        raw: NotifyRaw,
+    ): O2OGuardDecision {
+        if (raw.pkg !in O2O_PKGS) return O2OGuardDecision.ALLOW
+        val body = normalize(bodyOf(raw))
+        if (body.isBlank()) return O2OGuardDecision.ALLOW
+        val otherLifecycleState = O2O_LIFECYCLE_STATUS_WORDS.any { word ->
+            word != O2O_LIFECYCLE_PURCHASE_WORD && body.contains(word)
+        }
+        val explicitChannel = O2O_EXPLICIT_CHANNEL_WORDS.any(body::contains)
+        val paymentAction = O2O_PAYMENT_ACTION_WORDS.any(body::contains)
+        val marketingChannel = O2O_NON_PAYMENT_CHANNEL_PATTERNS.any { it.containsMatchIn(body) }
+        val verifiedPayment = explicitChannel && paymentAction && !marketingChannel
+        val purchaseSuccess = body.contains(O2O_LIFECYCLE_PURCHASE_WORD)
+
+        // 核销、到店消费、待使用等状态无论金额或文案如何都只描述订单生命周期。
+        // 团购购买成功仅在自身明确给出支付渠道时才允许进入正常解析，
+        // 这样后续核销仍可基于已入账购买记录走生命周期去重。
+        if (otherLifecycleState) {
+            return O2OGuardDecision.DROP_LIFECYCLE_STATE
+        }
+        if (purchaseSuccess && !verifiedPayment) {
+            return O2OGuardDecision.DROP_LIFECYCLE_STATE
+        }
+        val amount = extractAmount(body)
+        if (amount != null && ParseDedup.amountFen(amount) % 100L == 0L && !verifiedPayment) {
+            return O2OGuardDecision.DROP_INTEGER_AMOUNT
+        }
+        return O2OGuardDecision.ALLOW
+    }
+
+    private fun isO2OConsumptionBody(body: String): Boolean =
+        O2O_CONSUMPTION_STATUS_WORDS.any(body::contains)
+
+    /** 购买成功真正入账后写入 24 小时生命周期键；金额匹配与商户匹配各一个键。 */
+    internal fun o2oPurchaseLifecycleKeys(raw: NotifyRaw, bill: NotifyBill): Set<String> {
+        if (raw.pkg !in O2O_PKGS || bill.type != "expense") return emptySet()
+        val body = normalize(bodyOf(raw))
+        if (!body.contains(O2O_LIFECYCLE_PURCHASE_WORD)) return emptySet()
+        return lifecycleKeys(
+            packageName = raw.pkg,
+            amountCents = ParseDedup.amountFen(bill.amount),
+            merchantKeys = merchantKeysOf(body),
+        )
+    }
+
+    /** 核销/到店消费到达时，先查这些键是否已存在，命中即视为购买后的同一生命周期。 */
+    internal fun o2oConsumptionLifecycleLookupKeys(raw: NotifyRaw): Set<String> {
+        if (raw.pkg !in O2O_PKGS) return emptySet()
+        val body = normalize(bodyOf(raw))
+        if (!isO2OConsumptionBody(body)) return emptySet()
+        return lifecycleKeys(
+            packageName = raw.pkg,
+            amountCents = extractAmount(body)?.let(ParseDedup::amountFen),
+            merchantKeys = merchantKeysOf(body),
+        )
+    }
+
+    private fun lifecycleKeys(
+        packageName: String,
+        amountCents: Long?,
+        merchantKeys: Set<String>,
+    ): Set<String> = buildSet {
+        amountCents?.let {
+            add("${O2O_LIFECYCLE_KEY_PREFIX}amount|$packageName|$it")
+        }
+        merchantKeys.forEach { merchant ->
+            add("${O2O_LIFECYCLE_KEY_PREFIX}merchant|$packageName|$merchant")
+        }
+    }
+
+    private fun merchantKeysOf(text: String): Set<String> = buildSet {
+        val body = normalize(text)
+        MERCHANT_BRACKET.findAll(body).forEach { match ->
+            merchantIdentity(match.groupValues[1])?.let(::add)
+        }
+        O2O_MERCHANT_LABEL.findAll(body).forEach { match ->
+            merchantIdentity(match.groupValues[1])?.let(::add)
+        }
+    }
+
+    private fun merchantIdentity(value: String): String? {
+        val raw = normalize(value).trim()
+        if (raw.length !in 2..24) return null
+        return raw
+            .lowercase(Locale.ROOT)
+            .replace(Regex("""[\s·•，,。:：;；()（）\[\]【】]+"""), "")
+            .takeIf(String::isNotBlank)
     }
 
     private fun noiseWordsOf(channel: NotifyChannel): List<String> =

@@ -38,6 +38,19 @@ object SeenStore {
     }
 
     /**
+     * 查询指定时间之后写入的生命周期键。与 [contains] 分开，避免修改 10 分钟原文去重的语义。
+     */
+    suspend fun containsSince(context: Context, key: String, since: Long): Boolean {
+        if (key.isBlank()) return false
+        return runCatching {
+            LedgerDatabase.get(context).seenKeyDao().containsSince(key, since)
+        }.getOrElse {
+            Log.w(TAG, "生命周期去重查询失败，按未记录处理", it)
+            false
+        }
+    }
+
+    /**
      * 记下这条原文。REPLACE 语义：同一条原文重复投递只是刷新时间，不会插出第二行。
      */
     suspend fun remember(context: Context, key: String, now: Long = System.currentTimeMillis()) {
